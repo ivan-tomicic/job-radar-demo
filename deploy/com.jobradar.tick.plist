@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS: run one Job Radar tick every 20 minutes while you're logged in. launchd runs a missed interval
+  once when the Mac wakes, so nothing piles up. Install:
+    sed "s#__REPO__#$PWD#g; s#__UV__#$(which uv)#g" deploy/com.jobradar.tick.plist > ~/Library/LaunchAgents/com.jobradar.tick.plist
+    launchctl load ~/Library/LaunchAgents/com.jobradar.tick.plist
+  Logs: data/launchd.log. Uninstall: launchctl unload ~/Library/LaunchAgents/com.jobradar.tick.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jobradar.tick</string>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>ProgramArguments</key>
+  <array><string>__UV__</string><string>run</string><string>--quiet</string><string>jobradar</string><string>tick</string></array>
+  <key>StartInterval</key><integer>1200</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>__REPO__/data/launchd.log</string>
+  <key>StandardErrorPath</key><string>__REPO__/data/launchd.log</string>
+</dict>
+</plist>

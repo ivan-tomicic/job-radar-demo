@@ -1,0 +1,28 @@
+{% extends "base.html" %}{% block title %}Usage · Job Radar{% endblock %}
+{% block content %}
+<h3>Scraping providers (this month)</h3>
+<p class="muted small">BrightData zone: <b>{{ zone or '—' }}</b></p>
+{% if accounts %}
+<div class="tablewrap"><table><tr><th>Account</th><th>Balance</th><th>Free / plan left</th><th>App this month</th><th>Projected</th><th>Expected bill</th></tr>
+{% for a in accounts %}<tr><td>{{ a.provider }}</td>
+{% if a.error %}<td colspan="5" class="muted">{{ a.error }}</td>{% else %}
+<td>{% if a.balance_usd is not none %}${{ '%.2f'|format(a.balance_usd) }}{% else %}—{% endif %}</td>
+<td>{% if a.left is not none %}{{ a.left|int }} of {{ a.included|int }}{% if a.period_end %} (renews {{ a.period_end }}){% elif a.provider == 'brightdata' %} (resets on the 1st){% endif %}{% else %}—{% endif %}</td>
+<td>{{ a.app_used|int }} / {{ a.app_cap|int }}</td>
+<td>~{{ a.projected|int }}{% if a.cap_day %} <span class="muted small">(cap ~{{ a.cap_day }})</span>{% endif %}</td>
+<td>{% if a.expected_bill_usd is not none %}${{ '%.2f'|format(a.expected_bill_usd) }}{% else %}$0 (plan){% endif %}</td>{% endif %}</tr>
+{% for w in a.warnings %}<tr><td></td><td colspan="5" style="color:var(--bad)">{{ w }}</td></tr>{% endfor %}{% endfor %}
+</table></div>
+<p class="muted small">Projected = the app's total by the end of the month at the last 3 days' pace, never above its cap. The expected bill subtracts BrightData's free 5,000.</p>
+{% endif %}
+<div class="tablewrap"><table><tr><th>Provider</th><th>Used</th><th>Cap</th><th>Calls</th><th>List price</th></tr>
+{% for p, r in providers.items() %}<tr><td>{{ p }}</td><td>{{ r.units|int }}{% if r.cap %} <span class="bar" style="width:{{ [r.units / r.cap * 160, 160]|min|int }}px"></span>{% endif %}</td><td>{{ r.cap|int if r.cap else '—' }}</td><td>{{ r.calls|int }}</td><td>${{ '%.2f'|format(r.cost_usd) }}</td></tr>{% endfor %}
+</table></div>
+<h3>Claude (last 30 days) — via {{ claude_auth }}</h3>
+{% if rate.value is not none %}<p class="muted small">Plan window: {{ (rate.value*100)|int }}% used ({{ rate.status }})</p>{% endif %}
+<div class="tablewrap"><table><tr><th>Task</th><th>Model</th><th>Calls</th><th>Items</th><th>API-equivalent cost</th></tr>
+{% for kind, model, n, cost, items in agent %}<tr><td>{{ kind }}</td><td>{{ model }}</td><td>{{ n }}</td><td>{{ items }}</td><td>${{ '%.2f'|format(cost) }}</td></tr>{% endfor %}
+</table></div>
+<h3>Queue</h3>
+<div class="tablewrap"><table><tr><th>Kind</th><th>Status</th><th>Count</th></tr>{% for k, st, n in queue %}<tr><td>{{ k }}</td><td>{{ st }}</td><td>{{ n }}</td></tr>{% endfor %}</table></div>
+{% endblock %}

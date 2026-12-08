@@ -1,0 +1,12 @@
+# Runs jobradar-tick.service every 20 minutes. Persistent=true catches up a missed run after sleep/shutdown.
+[Unit]
+Description=Run Job Radar every 20 minutes
+
+[Timer]
+OnCalendar=*:0/20
+Persistent=true
+RandomizedDelaySec=60
+Unit=jobradar-tick.service
+
+[Install]
+WantedBy=timers.target

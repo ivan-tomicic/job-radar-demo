@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% block title %}Market · Job Radar{% endblock %}
+{% block content %}
+<p class="muted">Snapshots are taken nightly over IT-relevant jobs (telecom field and sales roles from the boards' IT categories are excluded). Technology and seniority come from Claude's triage of each posting.</p>
+<div class="grid2">
+  <div class="card"><b>Open IT jobs</b><canvas id="open" height="160"></canvas></div>
+  <div class="card"><b>New IT jobs per day</b><canvas id="new" height="160"></canvas></div>
+  <div class="card"><b>Most requested technologies</b><canvas id="tech" height="260"></canvas></div>
+  <div class="card"><b>Most active employers</b><canvas id="companies" height="260"></canvas></div>
+  <div class="card"><b>Cities</b><canvas id="cities" height="200"></canvas></div>
+  <div class="card"><b>Seniority</b><canvas id="seniority" height="200"></canvas></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const D = {{ data_json|safe }};
+const css = getComputedStyle(document.documentElement);
+const ink = css.getPropertyValue('--muted').trim(), accent = css.getPropertyValue('--accent').trim(), grid = css.getPropertyValue('--line').trim();
+Chart.defaults.color = ink; Chart.defaults.borderColor = grid; Chart.defaults.plugins.legend.display = false;
+function line(id, rows){ new Chart(document.getElementById(id), {type:'line', data:{labels:rows.map(r=>r[0]), datasets:[{data:rows.map(r=>r[1]), borderColor:accent, backgroundColor:accent, tension:.25, pointRadius:2}]}, options:{scales:{y:{beginAtZero:true}}}}); }
+function bars(id, rows){ new Chart(document.getElementById(id), {type:'bar', data:{labels:rows.map(r=>r[0]), datasets:[{data:rows.map(r=>r[1]), backgroundColor:accent, borderRadius:4}]}, options:{indexAxis:'y', scales:{x:{beginAtZero:true, ticks:{precision:0}}}}}); }
+line('open', D.open); line('new', D.new); bars('tech', D.tech); bars('companies', D.companies); bars('cities', D.cities); bars('seniority', D.seniority);
+</script>
+{% endblock %}

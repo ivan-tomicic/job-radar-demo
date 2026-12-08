@@ -1,0 +1,56 @@
+# Copy to config.yaml to override defaults (every key is optional).
+budgets:
+  brightdata_monthly_requests: 5000   # hard monthly cap; low-priority work stops at soft_limit_ratio
+  firecrawl_monthly_credits: 900      # fallback cap, used only if the live credit reading below fails
+  firecrawl_reserve_credits: 100      # stop Firecrawl at this many credits left on the account (0 = use the cap)
+  soft_limit_ratio: 0.8
+  runout_alert_days: 5                # email when a provider limit is reached within this many days (0 = off)
+
+claude:
+  triage_model: claude-haiku-5-5      # screens every new IT posting
+  rating_model: claude-opus-5-5       # rates the shortlist against your CV
+  agent_model: claude-opus-5-5        # learns/repairs careers-page scrapers
+  max_triage_calls_per_day: 40
+  max_ratings_per_day: 40
+  max_agent_sessions_per_day: 12
+  defer_at_utilization: 0.85          # pause Claude work when your plan window is this full
+
+fetch:
+  allow_direct_public_apis: false     # true = call official public job APIs (Greenhouse, Lever, Remotive...) directly, free
+  cache_ttl_minutes: 30
+  firecrawl_requests_per_minute: 8
+
+thresholds:
+  triage_shortlist_min: 5             # Haiku score needed to reach Opus
+  instant_alert_min: 8.0              # email immediately
+  digest_min: 6.5                     # include in the 18:00 digest
+  skip_score_cap: 5.9                 # a job Opus says to skip never scores above this (stays out of the digest)
+  maybe_score_cap: 7.9                # ...and a "maybe" never above this (no instant alert or cover letter)
+  evergreen_days: 75
+  close_after_missing_runs: 2
+
+schedule:
+  tick_minutes: 10
+  digest_hour: 18
+  timezone: Europe/Zagreb
+
+cover_letters:                        # Opus writes them for strong matches; they come with the job's email
+  enabled: true
+  min_score: 8.0                      # jobs rated at least this get a letter (email version + PDF, in English)
+  model: claude-opus-5-5
+  max_per_day: 10
+  examples_dir: cover_letter_examples # your own letters (.tex/.md/.txt) set the tone; facts come only from the CV
+  font: ""                            # .ttf for the PDF; empty = Times New Roman (Liberation/DejaVu Serif on Linux)
+
+backup:
+  dir: ""                             # empty = data/backups; a synced folder (iCloud/Google Drive/Dropbox) = off-machine copies
+  every_days: 7                       # automatic backup by the background job; 0 = off
+  keep: 8
+
+# Per-source overrides, e.g. more LinkedIn pages or disabling a board:
+# sources:
+#   linkedin:hr:
+#     cadence_minutes: 240
+#     config: {max_pages: 6}
+#   posaohr:it:
+#     enabled: false

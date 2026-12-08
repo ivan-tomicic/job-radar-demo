@@ -1,0 +1,73 @@
+{% extends "base.html" %}{% block title %}{{ card.title }} · Job Radar{% endblock %}
+{% block content %}
+<div class="card"><div class="row">
+  <div class="grow">
+    <div class="title" style="font-size:19px">{{ card.title }}</div>
+    <div class="muted">{{ card.company }}{% if card.location %} · {{ card.location }}{% endif %}{% if card.work_mode and card.work_mode!='unknown' %} · {{ card.work_mode }}{% endif %}{% if card.salary %} · {{ card.salary }}{% endif %}</div>
+    {% if card.url %}<div style="margin-top:6px"><a href="{{ card.url }}" target="_blank" rel="noopener">Open posting ↗</a></div>{% endif %}
+  </div>
+  <div class="score {{ 's-good' if card.overall and card.overall>=8 else ('s-mid' if card.overall and card.overall>=6.5 else 's-low') }}">{{ '%.1f'|format(card.overall) if card.overall is not none else '–' }}<div class="muted small" style="font-weight:400">{{ card.verdict or ('triage ' ~ c.triage if c.triage else 'not rated') }}</div></div>
+</div></div>
+<div class="grid2">
+  <div class="card">
+    {% if card.summary %}<p>{{ card.summary }}</p>{% endif %}
+    {% for h in card.highlights %}<div class="s-good">+ {{ h }}</div>{% endfor %}
+    {% for r in card.red_flags %}<div style="color:var(--bad)">− {{ r }}</div>{% endfor %}
+    {% if card.overall is not none %}<table style="margin-top:10px;border:none">{% for m in card.metrics %}<tr><td class="small muted" style="border:none;padding:2px 8px 2px 0">{{ m.label }}</td><td style="border:none;padding:2px 0">{% if m.score is not none %}<span class="bar" style="width:{{ m.score*14 }}px"></span> {{ m.score }}{% else %}<span class="muted small">n/a</span>{% endif %}</td></tr>{% endfor %}</table>{% endif %}
+    {% if triage %}<p class="muted small">Haiku triage {{ triage.score }}/10 — {{ triage.reason }}</p>{% endif %}
+  </div>
+  <div class="card">
+    <div class="row"><b class="grow">Your tracking</b>{% with cid=c.id, current=c.user_status %}{% include "_status.html" %}{% endwith %}</div>
+    <form hx-post="/jobs/{{ c.id }}/notes" hx-target="#ns" style="margin-top:8px">
+      <textarea name="notes" rows="4" style="width:100%" placeholder="Notes (contacts, interview dates…)">{{ c.user_notes }}</textarea>
+      <button>Save notes</button> <span id="ns"></span>
+    </form>
+    {% if extracted %}<div class="small muted" style="margin-top:10px">
+      Stack: {{ (extracted.stack or [])|join(', ') or '—' }} · Seniority: {{ extracted.seniority or '—' }} · Years: {{ extracted.years_required or '—' }} ·
+      Remote: {{ extracted.remote_policy or '—' }} · Eligible from Croatia: {{ extracted.eligible_from_croatia or '—' }}
+      {% if extracted.languages_required %}· Languages: {{ extracted.languages_required|join(', ') }}{% endif %}</div>{% endif %}
+  </div>
+</div>
+<h3>Cover letter</h3>
+<div class="card">
+{% if letter %}
+  <div class="row">
+    <div class="grow"><b>Email version</b> <span class="muted small">· subject: {{ letter.subject }}</span></div>
+    <div class="small" style="white-space:nowrap"><a href="/jobs/{{ c.id }}/letter.pdf" target="_blank" rel="noopener">PDF version ↗</a> · <a href="/jobs/{{ c.id }}/letter.txt" target="_blank" rel="noopener">email as text ↗</a></div>
+  </div>
+  {% if letter.issues %}<div class="small" style="color:var(--bad);margin-top:8px"><b>Check before sending</b>: the fact-check couldn't confirm these against your CV
+    {% for i in letter.issues %}<div>“{{ i.quote }}”: {{ i.issue }}</div>{% endfor %}</div>{% endif %}
+  <div class="desc" style="margin-top:10px">{{ letter.email_text }}</div>
+  <details style="margin-top:12px"><summary>Edit (the PDF follows your edits)</summary>
+    <form hx-post="/jobs/{{ c.id }}/letter/edit" hx-target="#letter-saved" style="margin-top:8px">
+      <div class="small muted">Email subject</div>
+      <input name="subject" value="{{ letter.subject }}" style="width:100%">
+      <div class="small muted" style="margin-top:8px">Email version</div>
+      <textarea name="email_text" rows="14" style="width:100%">{{ letter.email_text }}</textarea>
+      <div class="small muted" style="margin-top:8px">PDF version (paragraphs separated by a blank line)</div>
+      <textarea name="letter_text" rows="20" style="width:100%">{{ letter.letter_text }}</textarea>
+      <button>Save</button> <span id="letter-saved"></span>
+    </form>
+  </details>
+  <div class="small muted" style="margin-top:10px">Written {{ letter.created.strftime('%d.%m.%Y') }}{% if letter.edited %}, edited {{ letter.edited.strftime('%d.%m.%Y') }}{% endif %} ·
+    <button hx-post="/jobs/{{ c.id }}/letter" hx-target="#letter-new" hx-confirm="Write a new cover letter for this job? It replaces the one shown here.">Write a new one</button>
+    <span id="letter-new">{% if letter_status %}{{ letter_status }}{% endif %}</span></div>
+{% else %}
+  <div class="row">
+    <div class="grow muted">{% if letter_status == 'writing' %}Writing and fact-checking a cover letter… refresh in a minute or two.
+      {% elif letter_status %}<span style="color:var(--bad)">{{ letter_status }}</span>
+      {% elif letter_queued %}Queued: the background job writes it on its next run.
+      {% else %}No cover letter yet. Jobs rated {{ '%g'|format(letter_min) }}+ get one automatically.{% endif %}</div>
+    {% if letter_status != 'writing' %}<button hx-post="/jobs/{{ c.id }}/letter" hx-target="#letter-new">Write a cover letter</button>{% endif %}
+  </div>
+  <div id="letter-new" class="small" style="margin-top:6px"></div>
+{% endif %}
+</div>
+<h3>Where it's posted</h3>
+<div class="tablewrap"><table><tr><th>Source</th><th>Status</th><th>First seen</th><th>Last seen</th><th>Apply</th></tr>
+{% for p in postings %}<tr><td><a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.source }}</a>{% if p.reopen %} <span class="chip">reposted ×{{ p.reopen }}</span>{% endif %}</td>
+<td>{{ p.status }}{% if p.closed %} {{ p.closed.strftime('%d.%m.') }}{% endif %}</td><td>{{ p.first.strftime('%d.%m.%Y') }}</td><td>{{ p.last.strftime('%d.%m.%Y') }}</td>
+<td>{% if p.apply %}<a href="{{ p.apply }}" target="_blank" rel="noopener">link ↗</a>{% endif %}</td></tr>{% endfor %}</table></div>
+<h3>Description</h3>
+<div class="card desc">{{ description or 'No description fetched yet.' }}</div>
+{% endblock %}

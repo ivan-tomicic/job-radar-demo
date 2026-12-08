@@ -1,0 +1,19 @@
+{% extends "base.html" %}{% block title %}Sources · Job Radar{% endblock %}
+{% block content %}
+<p class="muted">Every board, ATS and careers page Job Radar polls. Careers pages are scraped with recipes the recipe agent learned; its notes are its memory for the next repair.</p>
+<div class="tablewrap"><table>
+<tr><th>Source</th><th>Kind</th><th>Health</th><th>Open</th><th>Last OK</th><th>Next</th><th></th></tr>
+{% for r in rows %}
+<tr><td><b>{{ r.name }}</b><div class="small muted">{{ r.key }} · {{ r.adapter }}{% if r.mode=='remote_eu' %} · remote EU{% endif %}</div>
+  {% if r.recipe or r.notes %}<details><summary class="small">recipe &amp; memory</summary>{% if r.notes %}<pre>{{ r.notes }}</pre>{% endif %}{% if r.recipe %}<pre>{{ r.recipe }}</pre>{% endif %}</details>{% endif %}
+  {% if r.last and r.last.error %}<div class="small" style="color:var(--bad)">{{ r.last.error[:200] }}</div>{% endif %}</td>
+<td>{{ r.kind }}</td>
+<td class="h-{{ r.health }}">{{ r.health }}{% if r.reason %}<div class="small muted">{{ r.reason[:120] }}</div>{% endif %}</td>
+<td>{{ r.open }}</td>
+<td class="small">{{ r.last_ok.strftime('%d.%m. %H:%M') if r.last_ok else '–' }}</td>
+<td class="small">{{ r.next.strftime('%d.%m. %H:%M') if r.next and r.enabled else ('off' if not r.enabled else '–') }}</td>
+<td class="small" style="white-space:nowrap"><button hx-post="/sources/{{ r.id }}/run" hx-swap="outerHTML">Run now</button>
+  {% if r.kind in ('careers','ats') %}<button hx-post="/sources/{{ r.id }}/learn" hx-swap="outerHTML">Re-learn</button>{% endif %}
+  <button hx-post="/sources/{{ r.id }}/toggle" hx-swap="innerHTML">{{ 'on' if r.enabled else 'off' }}</button></td></tr>
+{% endfor %}</table></div>
+{% endblock %}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "jobradar": {
+      "command": "uv",
+      "args": ["run", "--quiet", "python", "-m", "jobradar.cli", "mcp"]
+    }
+  }
+}

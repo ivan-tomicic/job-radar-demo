@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block title %}Companies · Job Radar{% endblock %}
+{% block content %}
+<form class="filters" method="get"><select name="status" onchange="this.form.submit()"><option value="">all companies</option>
+{% for s in ['active','harvested','ignored'] %}<option {{ 'selected' if status==s }}>{{ s }}</option>{% endfor %}</select></form>
+<div class="tablewrap"><table><tr><th>Company</th><th>Status</th><th>Open IT jobs</th><th>Posts on</th><th>Tracked via</th></tr>
+{% for r in rows %}<tr><td><b>{{ r.name }}</b>{% if r.website %}<div class="small"><a href="{{ r.website }}" target="_blank" rel="noopener">{{ r.website }}</a>{% if r.careers %} · <a href="{{ r.careers }}" target="_blank" rel="noopener">careers</a>{% endif %}</div>{% endif %}</td>
+<td>{{ r.status }}</td><td>{{ r.open or '' }}</td><td class="small">{{ r.channels|join(', ') }}</td><td class="small">{{ r.via or '–' }}</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

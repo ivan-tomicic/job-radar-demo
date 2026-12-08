@@ -1,0 +1,29 @@
+# secrets & local data (your CV lives in profile.yaml: never commit it to a public repo)
+.env
+profile.yaml
+data/backups/
+data/*.db
+data/*.db-*
+data/cache/
+data/agent_runs/
+data/exports/
+data/outbox/
+data/claude_cwd/
+data/tick.lock
+data/*.log
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# editors / OS
+.idea/
+.vscode/
+.DS_Store

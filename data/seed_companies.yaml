@@ -1,0 +1,77 @@
+# Croatian employers of software developers, used to bootstrap company tracking.
+# `jobradar init` loads them; `jobradar discover` finds each careers page / ATS automatically.
+# Entries with `ats:` were verified (2026-11-12) and skip discovery. PRs welcome — keep it to companies
+# that hire developers in Croatia. Fields: name, website, city, careers (optional), ats (optional).
+companies:
+  # --- verified ATS boards
+  - {name: Microblink, website: https://microblink.com, city: Zagreb, careers: https://microblink.com/about/careers/, ats: {type: greenhouse, token: microblink}}
+  - {name: DECODE, website: https://decode.agency, city: Zagreb, careers: https://decode.agency/careers/, ats: {type: bamboohr, subdomain: decode}}
+  - {name: ReversingLabs, website: https://www.reversinglabs.com, city: Zagreb, careers: https://www.reversinglabs.com/company/careers, ats: {type: workable, subdomain: reversinglabs}}
+  # --- product companies & scale-ups
+  - {name: Infobip, website: https://www.infobip.com, city: Zagreb}
+  - {name: Rimac Technology, website: https://www.rimac-technology.com, city: Zagreb}
+  - {name: Bugatti Rimac, website: https://www.bugatti-rimac.com, city: Zagreb}
+  - {name: Nanobit, website: https://nanobit.com, city: Zagreb}
+  - {name: Memgraph, website: https://memgraph.com, city: Zagreb}
+  - {name: Gideon, website: https://www.gideon.ai, city: Zagreb}
+  - {name: Sofascore, website: https://www.sofascore.com, city: Zagreb}
+  - {name: Repsly, website: https://www.repsly.com, city: Zagreb}
+  - {name: Lemax, website: https://www.lemax.net, city: Zagreb}
+  - {name: Orqa, website: https://orqafpv.com, city: Osijek}
+  - {name: Mireo, website: https://www.mireo.hr, city: Zagreb}
+  - {name: Agrivi, website: https://www.agrivi.com, city: Zagreb}
+  - {name: Rentlio, website: https://rentlio.com, city: Zagreb}
+  - {name: Oradian, website: https://oradian.com, city: Zagreb}
+  - {name: Farseer, website: https://farseer.io, city: Zagreb}
+  - {name: Bellabeat, website: https://bellabeat.com, city: Zagreb}
+  - {name: Greyp, website: https://greyp.com, city: Sveta Nedelja}
+  - {name: Visage Technologies, website: https://visagetechnologies.com, city: Zagreb}
+  - {name: DOK-ING, website: https://dok-ing.hr, city: Zagreb}
+  - {name: Njuškalo, website: https://www.njuskalo.hr, city: Zagreb}
+  - {name: HiBob, website: https://www.hibob.com, city: Zagreb}
+  - {name: Mindsmiths, website: https://www.mindsmiths.com, city: Zagreb}
+  - {name: Croteam, website: https://www.croteam.com, city: Zagreb}
+  - {name: Gamepires, website: https://gamepires.com, city: Zagreb}
+  # --- software agencies / product studios
+  - {name: Infinum, website: https://infinum.com, city: Zagreb}
+  - {name: Q agency, website: https://q.agency, city: Zagreb}
+  - {name: Agency04, website: https://www.agency04.com, city: Zagreb}
+  - {name: Undabot, website: https://undabot.com, city: Zagreb}
+  - {name: Bornfight, website: https://www.bornfight.com, city: Osijek}
+  - {name: Ars Futura, website: https://arsfutura.com, city: Zagreb}
+  - {name: Profico, website: https://www.profico.hr, city: Zagreb}
+  - {name: Neuralab, website: https://neuralab.net, city: Zagreb}
+  - {name: Factory, website: https://factory.hr, city: Zagreb}
+  - {name: Inchoo, website: https://inchoo.net, city: Osijek}
+  - {name: Degordian, website: https://www.degordian.com, city: Zagreb}
+  - {name: Locastic, website: https://locastic.com, city: Split}
+  - {name: Notch, website: https://wearenotch.com, city: Zagreb}
+  - {name: COBE, website: https://www.cobeisfresh.com, city: Osijek}
+  - {name: Mono, website: https://mono.software, city: Osijek}
+  - {name: Netgen, website: https://netgen.io, city: Zagreb}
+  - {name: Devōt, website: https://devot.team, city: Zagreb}
+  - {name: Tradecore, website: https://tradecore.com, city: Zagreb}
+  - {name: Aduro Idea, website: https://www.aduroidea.com, city: Zagreb}
+  - {name: Software Sauna, website: https://www.softwaresauna.com, city: Zagreb}
+  # --- IT services, consulting, integrators
+  - {name: Span, website: https://www.span.eu, city: Zagreb}
+  - {name: King ICT, website: https://www.king-ict.hr, city: Zagreb, careers: https://king-ict.talentlyft.com/}
+  - {name: Combis, website: https://www.combis.hr, city: Zagreb}
+  - {name: CROZ, website: https://croz.net, city: Zagreb}
+  - {name: Syntio, website: https://www.syntio.net, city: Zagreb}
+  - {name: IN2, website: https://www.in2.hr, city: Zagreb}
+  - {name: Infigo IS, website: https://www.infigo.hr, city: Zagreb}
+  - {name: Serengeti, website: https://serengetitech.com, city: Zagreb}
+  - {name: Asseco SEE, website: https://see.asseco.com, city: Zagreb}
+  - {name: Ingemark, website: https://www.ingemark.com, city: Zagreb}
+  - {name: Končar, website: https://www.koncar.hr, city: Zagreb}  # group careers page also lists Končar Digital jobs
+  - {name: 2e Systems, website: https://www.2e-systems.com, city: Zagreb}
+  - {name: Newfire Global Partners, website: https://www.newfireglobal.com, city: Zagreb}
+  - {name: Adcubum, website: https://www.adcubum.com, city: Zagreb}
+  - {name: Sedam IT, website: https://www.sedamit.hr, city: Zagreb}
+  # --- telecom & large employers with in-house development
+  - {name: Ericsson Nikola Tesla, website: https://www.ericsson.hr, city: Zagreb}
+  - {name: Hrvatski Telekom, website: https://www.hrvatskitelekom.hr, city: Zagreb}
+  - {name: A1 Hrvatska, website: https://www.a1.hr, city: Zagreb}
+  - {name: Telemach Hrvatska, website: https://telemach.hr, city: Zagreb}
+  - {name: Raiffeisenbank Austria, website: https://www.rba.hr, city: Zagreb, careers: https://karijera.rba.hr/}

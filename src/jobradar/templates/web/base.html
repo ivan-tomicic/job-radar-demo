@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}Job Radar{% endblock %}</title>
+<script src="https://unpkg.com/htmx.org@1.9.12" defer></script>
+<style>
+:root{--bg:#f6f6f3;--panel:#fff;--ink:#1d2127;--muted:#6a7079;--line:#e4e4de;--accent:#2f5bd8;--good:#16794a;--mid:#8a5a00;--bad:#b3261e;--chip:#eef0f4}
+@media (prefers-color-scheme: dark){:root{--bg:#121417;--panel:#1a1d21;--ink:#e7e9ec;--muted:#9aa1ab;--line:#2a2e34;--accent:#7c9cff;--good:#5cc98e;--mid:#e0b14a;--bad:#ff7b72;--chip:#23272d}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+header{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line)}
+.wrap{max-width:1180px;margin:0 auto;padding:0 16px}
+nav{display:flex;gap:18px;align-items:center;height:52px;overflow-x:auto}nav b{margin-right:10px;white-space:nowrap}
+nav a{color:var(--muted);white-space:nowrap}nav a.on{color:var(--ink);font-weight:600}
+main{padding:20px 0 60px}
+.muted{color:var(--muted)}.small{font-size:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:10px}
+.row{display:flex;gap:14px;align-items:flex-start}.grow{flex:1;min-width:0}
+.score{font-size:22px;font-weight:700;min-width:52px;text-align:right}.s-good{color:var(--good)}.s-mid{color:var(--mid)}.s-low{color:var(--muted)}
+.chip{display:inline-block;background:var(--chip);border-radius:20px;padding:1px 9px;font-size:12px;margin:2px 4px 2px 0;color:var(--muted)}
+.chip.warn{color:var(--bad)}
+.title{font-weight:600;font-size:15px}
+form.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+input,select,textarea,button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:6px 9px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{font-size:12px;color:var(--muted);font-weight:600}
+.tablewrap{overflow-x:auto}
+.h-ok{color:var(--good)}.h-degraded,.h-needs_learning,.h-learning{color:var(--mid)}.h-broken{color:var(--bad)}.h-new,.h-superseded,.h-no_jobs_page{color:var(--muted)}
+.bar{display:inline-block;height:7px;border-radius:4px;background:var(--accent);vertical-align:middle}
+pre{white-space:pre-wrap;word-break:break-word;background:var(--chip);padding:10px;border-radius:8px;font-size:12px;max-height:340px;overflow:auto}
+.desc{white-space:pre-wrap}
+.kpis{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}.kpi{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+.kpi b{font-size:20px;display:block}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:800px){.grid2{grid-template-columns:1fr}}
+details summary{cursor:pointer;color:var(--muted)}
+</style>
+</head>
+<body>
+<header><div class="wrap"><nav>
+  <b>Job Radar</b>
+  <a href="/jobs" class="{{ 'on' if nav in ('jobs','job') }}">Jobs</a>
+  <a href="/sources" class="{{ 'on' if nav=='sources' }}">Sources</a>
+  <a href="/companies" class="{{ 'on' if nav=='companies' }}">Companies</a>
+  <a href="/market" class="{{ 'on' if nav=='market' }}">Market</a>
+  <a href="/usage" class="{{ 'on' if nav=='usage' }}">Usage</a>
+  <span class="muted small" style="margin-left:auto;white-space:nowrap">{{ profile.name }} · {{ 'Croatia' if profile.mode=='hr_only' else 'Croatia + remote EU' }}</span>
+</nav></div></header>
+<main><div class="wrap">{% block content %}{% endblock %}</div></main>
+</body></html>

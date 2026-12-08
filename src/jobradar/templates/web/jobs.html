@@ -1,0 +1,37 @@
+{% extends "base.html" %}{% block title %}Jobs · Job Radar{% endblock %}
+{% block content %}
+<div class="kpis">
+  <div class="kpi"><b>{{ counts.open }}</b><span class="muted small">open IT jobs</span></div>
+  <div class="kpi"><b>{{ counts.rated }}</b><span class="muted small">rated by Claude</span></div>
+  <div class="kpi"><b>{{ counts.queue }}</b><span class="muted small">waiting for Claude</span></div>
+</div>
+<form class="filters" method="get">
+  <input name="q" value="{{ f.q }}" placeholder="title or company" style="min-width:200px">
+  <select name="min"><option value="0">any score</option>{% for m in [5,6,6.5,7,8] %}<option value="{{ m }}" {{ 'selected' if f.min==m }}>score ≥ {{ m }}</option>{% endfor %}</select>
+  <select name="status"><option value="active" {{ 'selected' if f.status=='active' }}>not hidden/rejected</option><option value="" {{ 'selected' if f.status=='' }}>all statuses</option>{% for st in statuses %}<option value="{{ st }}" {{ 'selected' if f.status==st }}>{{ st }}</option>{% endfor %}</select>
+  <select name="verdict"><option value="">any verdict</option>{% for v in ['apply','maybe','skip'] %}<option {{ 'selected' if f.verdict==v }}>{{ v }}</option>{% endfor %}</select>
+  <select name="mode"><option value="">HR + remote</option><option value="hr" {{ 'selected' if f.mode=='hr' }}>Croatia</option><option value="remote_eu" {{ 'selected' if f.mode=='remote_eu' }}>remote EU</option></select>
+  <select name="baseline"><option value="yes" {{ 'selected' if f.baseline=='yes' }}>incl. already-open</option><option value="no" {{ 'selected' if f.baseline=='no' }}>only new since start</option></select>
+  <select name="sort"><option value="score" {{ 'selected' if f.sort=='score' }}>best first</option><option value="new" {{ 'selected' if f.sort=='new' }}>newest first</option></select>
+  <label class="muted small" style="align-self:center"><input type="checkbox" name="unrated" value="1" {{ 'checked' if f.unrated }}> not rated yet</label>
+  <button>Filter</button>
+</form>
+{% for c in cards %}
+<div class="card"><div class="row">
+  <div class="score {{ 's-good' if c.overall and c.overall>=8 else ('s-mid' if c.overall and c.overall>=6.5 else 's-low') }}">{{ '%.1f'|format(c.overall) if c.overall is not none else ('t'~c.triage if c.triage else '–') }}</div>
+  <div class="grow">
+    <a class="title" href="/jobs/{{ c.id }}">{{ c.title }}</a>
+    <div class="muted">{{ c.company }}{% if c.location %} · {{ c.location }}{% endif %}{% if c.work_mode and c.work_mode!='unknown' %} · {{ c.work_mode }}{% endif %}{% if c.salary %} · {{ c.salary }}{% endif %}</div>
+    {% if c.summary %}<div style="margin-top:4px">{{ c.summary }}</div>{% endif %}
+    <div style="margin-top:4px">
+      {% if c.verdict %}<span class="chip">{{ c.verdict }}</span>{% endif %}
+      {% if c.baseline %}<span class="chip">already open at start</span>{% else %}<span class="chip">new {{ c.first_seen.strftime('%d.%m.') }}</span>{% endif %}
+      {% if c.reposted %}<span class="chip">reposted</span>{% endif %}{% if c.evergreen %}<span class="chip">evergreen</span>{% endif %}
+      {% for r in c.red_flags[:2] %}<span class="chip warn">{{ r }}</span>{% endfor %}
+      {% for p in c.places %}<a class="chip" href="{{ p.url }}" target="_blank" rel="noopener">{{ p.name }}</a>{% endfor %}
+    </div>
+  </div>
+  <div>{% with cid=c.id, current=c.user_status %}{% include "_status.html" %}{% endwith %}</div>
+</div></div>
+{% else %}<p class="muted">No jobs match. Try lowering the score filter, or run <code>jobradar run</code> and <code>jobradar claude</code>.</p>{% endfor %}
+{% endblock %}

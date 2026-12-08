@@ -1,0 +1,13 @@
+# Job Radar: one tick (due sources → Claude → alerts → housekeeping). Started by jobradar-tick.timer.
+# Installed by the command in COMMANDS-linux.md, which fills in __REPO__ and __UV__.
+[Unit]
+Description=Job Radar tick (scrape, rate, alert)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=__REPO__
+ExecStart=__UV__ run --quiet jobradar tick
+TimeoutStartSec=2h
+Nice=10
