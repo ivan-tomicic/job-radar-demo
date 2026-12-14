@@ -1,0 +1,36 @@
+{# Shared pieces. Import with {% from "_macros.html" import icon, ring, verdict, health, avatar %} #}
+
+{% macro icon(name, cls="") -%}
+<svg class="icon {{ cls }}" aria-hidden="true"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}
+
+{# Claude's 0–10 rating as a ring; unrated jobs show their Haiku triage score in a dashed ring. #}
+{% macro ring(score, triage=None, size="") -%}
+{%- if score is not none -%}
+<div class="ring {{ size }} {{ 'good' if score >= 8 else ('mid' if score >= 6.5 else 'low') }}" style="--p:{{ (score * 10)|round|int }}" title="Claude rated it {{ '%.1f'|format(score) }} out of 10"><b>{{ '%.1f'|format(score) }}{% if size == 'lg' %}<small>of 10</small>{% endif %}</b></div>
+{%- elif triage -%}
+<div class="ring none {{ size }}" title="Not rated yet. Haiku's triage gave it {{ triage }} out of 10"><b>{{ triage }}<small>triage</small></b></div>
+{%- else -%}
+<div class="ring none {{ size }}" title="Not rated yet"><b>–</b></div>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro verdict(v) -%}
+{%- if v == "apply" -%}<span class="badge good">{{ icon("check") }}Apply</span>
+{%- elif v == "maybe" -%}<span class="badge warn">{{ icon("help") }}Maybe</span>
+{%- elif v == "skip" -%}<span class="badge">{{ icon("minus") }}Skip</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro health(h, reason=None) -%}
+<span class="health h-{{ h }}"><span class="dot"></span>{{ h|replace("_", " ") }}</span>
+{%- endmacro %}
+
+{% macro avatar(name, size="") -%}
+<span class="avatar {{ size }}" style="--h:{{ name|hue }}" aria-hidden="true">{{ name|initials }}</span>
+{%- endmacro %}
+
+{% macro meter(value, cap, cls="") -%}
+{%- set pct = ([value / cap * 100, 100]|min if cap else 0) -%}
+<div class="meter {{ cls or ('bad' if pct >= 90 else ('warn' if pct >= 70 else '')) }}"><i style="width:{{ pct|round(1) }}%"></i></div>
+{%- endmacro %}

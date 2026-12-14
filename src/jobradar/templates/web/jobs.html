@@ -1,0 +1,108 @@
+{% extends "base.html" %}{% from "_macros.html" import icon, ring, verdict %}
+{% block title %}Jobs · Job Radar{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Jobs</h1>
+    <p>Open IT jobs from the boards, LinkedIn and company careers pages, rated against your CV by Claude.</p>
+  </div>
+</div>
+
+<div class="stats">
+  <div class="stat"><div class="stat-label">{{ icon("briefcase") }}Open IT jobs</div><div class="stat-value">{{ "{:,}".format(counts.open or 0) }}</div></div>
+  <div class="stat"><div class="stat-label">{{ icon("sparkles") }}Rated by Claude</div><div class="stat-value">{{ "{:,}".format(counts.rated or 0) }}</div></div>
+  <a class="stat" href="/jobs?min=8" style="text-decoration:none"><div class="stat-label">{{ icon("star") }}Strong matches</div><div class="stat-value">{{ counts.strong or 0 }}</div><div class="stat-sub">rated 8 or higher</div></a>
+  <div class="stat"><div class="stat-label">{{ icon("hourglass") }}Waiting for Claude</div><div class="stat-value">{{ counts.queue or 0 }}</div></div>
+</div>
+
+<form class="card toolbar" method="get" action="/jobs" data-defaults='{"q": "", "min": "0", "verdict": "", "status": "{{ default_status }}", "mode": "", "sort": "score"}'
+      hx-get="/jobs" hx-target="#results" hx-select="#results" hx-swap="outerHTML" hx-push-url="true"
+      hx-trigger="change[target.name && target.name!=='q'], input changed delay:300ms from:#q, submit" hx-indicator="#results">
+  <label class="field">{{ icon("search") }}<input id="q" type="search" name="q" value="{{ f.q }}" placeholder="Search title or company" autocomplete="off" data-search><kbd>/</kbd></label>
+  <select name="min" aria-label="Minimum score">
+    <option value="0">Any score</option>
+    {% for m in [5, 6, 6.5, 7, 8] %}<option value="{{ m }}" {{ 'selected' if f.min == m }}>Score ≥ {{ m }}</option>{% endfor %}
+  </select>
+  <select name="verdict" aria-label="Verdict">
+    <option value="">Any verdict</option>
+    {% for v in ['apply', 'maybe', 'skip'] %}<option value="{{ v }}" {{ 'selected' if f.verdict == v }}>{{ v|capitalize }}</option>{% endfor %}
+  </select>
+  {# status: a bundle or any mix of statuses. app.js keeps the hidden input (what the form sends) in step #}
+  <details class="dropdown" data-multi>
+    <summary class="select-like" aria-label="Tracking status"><span class="dots" data-multi-dots>{% for st in f.picked %}<i class="sdot" data-status="{{ st }}"></i>{% endfor %}</span><span data-multi-label>{{ f.status_label }}</span></summary>
+    <div class="menu" role="group" aria-label="Tracking status">
+      <input type="hidden" name="status" value="{{ f.status }}">
+      <div class="menu-label">Bundles</div>
+      {% for key, (label, sts) in presets.items() %}
+      <button type="button" class="menu-item" data-preset="{{ key }}" data-label="{{ label }}" data-statuses="{{ sts|join(',') }}" aria-pressed="{{ 'true' if f.status == key else 'false' }}">
+        <span class="grow">{{ label }}</span>
+        <span class="dots">{% for st in sts %}<i class="sdot" data-status="{{ st }}" title="{{ st|capitalize }}"></i>{% endfor %}</span>
+        <span class="n" data-preset-count>{{ "{:,}".format(preset_counts[key]) }}</span>
+      </button>
+      {% endfor %}
+      <div class="menu-sep"></div>
+      <div class="menu-label">Statuses</div>
+      {% for st in statuses %}
+      <label class="menu-item">
+        <input type="checkbox" value="{{ st }}" {{ 'checked' if st in f.picked }}>
+        <i class="sdot" data-status="{{ st }}"></i>
+        <span class="grow">{{ st|capitalize }}</span>
+        <span class="n" data-status-count="{{ st }}">{{ "{:,}".format(status_counts.get(st, 0)) }}</span>
+        <button type="button" class="only" data-only="{{ st }}" title="Show only {{ st }} jobs">only</button>
+      </label>
+      {% endfor %}
+    </div>
+  </details>
+  <select name="mode" aria-label="Where">
+    <option value="">Croatia + remote</option>
+    <option value="hr" {{ 'selected' if f.mode == 'hr' }}>Croatia</option>
+    <option value="remote_eu" {{ 'selected' if f.mode == 'remote_eu' }}>Remote EU</option>
+  </select>
+  <select name="sort" aria-label="Sort">
+    <option value="score" {{ 'selected' if f.sort == 'score' }}>Best first</option>
+    <option value="new" {{ 'selected' if f.sort == 'new' }}>Newest first</option>
+  </select>
+  <label class="check" title="Hide jobs that were already open when Job Radar started"><input type="checkbox" name="baseline" value="no" {{ 'checked' if f.baseline == 'no' }}>Only new</label>
+  <label class="check"><input type="checkbox" name="unrated" value="1" {{ 'checked' if f.unrated }}>Not rated yet</label>
+</form>
+
+<section id="results" class="results" data-status-counts='{{ status_counts|tojson }}'>
+  <div class="results-head">
+    <span>{% if total > cards|length %}Showing the top <b>{{ cards|length }}</b> of {{ "{:,}".format(total) }} jobs{% else %}<b>{{ total }}</b> job{{ '' if total == 1 else 's' }}{% endif %}</span>
+    {% if filtered %}<a class="btn btn-sm btn-ghost" href="/jobs">{{ icon("x") }}Clear filters</a>{% endif %}
+  </div>
+  <div class="jobs">
+  {% for c in cards %}
+    <article class="card job {{ 'dim' if c.user_status in ('hidden', 'rejected') }}">
+      {{ ring(c.overall, c.triage) }}
+      <div class="grow">
+        <a class="job-title" href="/jobs/{{ c.id }}">{{ c.title }}</a>
+        <div class="meta">
+          <span class="company">{{ c.company }}</span>
+          {% if c.location %}<span>{{ icon("pin") }}{{ c.location }}</span>{% endif %}
+          {% if c.work_mode and c.work_mode != 'unknown' %}<span>{{ icon("laptop") }}{{ c.work_mode|capitalize }}</span>{% endif %}
+          {% if c.salary %}<span>{{ icon("banknote") }}{{ c.salary }}</span>{% endif %}
+        </div>
+        {% if c.summary %}<p class="summary">{{ c.summary }}</p>{% endif %}
+        {% if c.red_flags %}<div class="chips mt-8">{% for r in c.red_flags[:2] %}<span class="flag">{{ icon("alert") }}{{ r }}</span>{% endfor %}</div>{% endif %}
+        <div class="job-foot">
+          {{ verdict(c.verdict) }}
+          {% if c.baseline %}<span class="badge outline" title="Already open when Job Radar started">Open at start</span>
+          {% else %}<span class="badge accent" title="First seen {{ c.first_seen|local }}">{{ icon("sparkles") }}New · {{ c.first_seen|ago }}</span>{% endif %}
+          {% if c.reposted %}<span class="badge info">{{ icon("repeat") }}Reposted</span>{% endif %}
+          {% if c.evergreen %}<span class="badge outline" title="Posted all year round">Evergreen</span>{% endif %}
+          {% if c.places %}<span class="via lift">via {% for p in c.places|unique(attribute='name') %}<a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.name }}</a>{% endfor %}</span>{% endif %}
+        </div>
+      </div>
+      <div class="job-side lift">{% with cid=c.id, current=c.user_status %}{% include "_status.html" %}{% endwith %}</div>
+    </article>
+  {% else %}
+    <div class="card empty">
+      {{ icon("inbox") }}
+      <b>No jobs match these filters</b>
+      Try a lower score or clear the filters. If the list is empty everywhere, run <code>jobradar run</code> and <code>jobradar claude</code>.
+    </div>
+  {% endfor %}
+  </div>
+</section>
+{% endblock %}

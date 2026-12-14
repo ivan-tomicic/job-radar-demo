@@ -1,0 +1,161 @@
+{% extends "base.html" %}{% from "_macros.html" import icon, ring, verdict, avatar %}
+{% block title %}{{ card.title }} · Job Radar{% endblock %}
+{% block content %}
+{% set x = extracted or {} %}
+{% set apply_url = (postings|selectattr("apply")|map(attribute="apply")|list|first) %}
+<a class="back" href="/jobs" onclick="if (document.referrer.indexOf(location.origin + '/jobs') === 0 && history.length > 1) { history.back(); return false; }">{{ icon("arrow-left") }}All jobs</a>
+
+<section class="card hero">
+  {{ avatar(card.company or "?", "lg") }}
+  <div class="grow">
+    <h1>{{ card.title }}</h1>
+    <div class="meta">
+      <span class="company">{{ card.company }}</span>
+      {% if card.location %}<span>{{ icon("pin") }}{{ card.location }}</span>{% endif %}
+      {% if card.work_mode and card.work_mode != 'unknown' %}<span>{{ icon("laptop") }}{{ card.work_mode|capitalize }}</span>{% endif %}
+      {% if card.salary %}<span>{{ icon("banknote") }}{{ card.salary }}</span>{% endif %}
+      {% if card.posted %}<span>{{ icon("calendar") }}Posted {{ card.posted.split('-')|reverse|join('.') }}</span>{% endif %}
+    </div>
+    <div class="hero-actions">
+      {% if card.url %}<a class="btn btn-primary" href="{{ card.url }}" target="_blank" rel="noopener">Open posting{{ icon("external") }}</a>{% endif %}
+      {% if apply_url and apply_url != card.url %}<a class="btn" href="{{ apply_url }}" target="_blank" rel="noopener">Apply page{{ icon("external") }}</a>{% endif %}
+      <a class="btn btn-ghost" href="#letter">{{ icon("file") }}Cover letter</a>
+    </div>
+  </div>
+  <div class="hero-score">{{ ring(card.overall, c.triage, "lg") }}{{ verdict(card.verdict) }}</div>
+</section>
+
+<div class="detail">
+  <div class="stack">
+    <section class="card">
+      <div class="card-head">{{ icon("sparkles") }}<h2>Claude's take</h2></div>
+      {% if card.summary %}<p class="lead">{{ card.summary }}</p>
+      {% else %}<p class="muted">Not rated yet.{% if triage %} Haiku's triage gave it {{ triage.score }}/10: {{ triage.reason }}{% endif %}</p>{% endif %}
+      {% if card.highlights or card.red_flags %}
+      <hr class="divider">
+      <div class="split">
+        <div>
+          <div class="subhead">What fits</div>
+          <ul class="points">{% for h in card.highlights %}<li class="good"><span class="bullet">{{ icon("check") }}</span>{{ h }}</li>{% else %}<li class="muted">Nothing noted.</li>{% endfor %}</ul>
+        </div>
+        <div>
+          <div class="subhead">Watch out for</div>
+          <ul class="points">{% for r in card.red_flags %}<li class="bad"><span class="bullet">{{ icon("alert") }}</span>{{ r }}</li>{% else %}<li class="muted">Nothing noted.</li>{% endfor %}</ul>
+        </div>
+      </div>
+      {% endif %}
+      {% if triage and card.summary %}<p class="small muted mt-16">Haiku triage {{ triage.score }}/10: {{ triage.reason }}</p>{% endif %}
+    </section>
+
+    {% if card.overall is not none %}
+    <section class="card">
+      <div class="card-head">{{ icon("bar") }}<h2>Score breakdown</h2></div>
+      <div class="metrics">
+        {% for m in card.metrics %}
+        <div class="metric">
+          <span>{{ m.label }}</span>
+          {% if m.score is not none %}
+            <div class="meter {{ 'good' if m.score >= 8 else ('warn' if m.score >= 5 else 'bad') }}"><i style="width:{{ m.score * 10 }}%"></i></div>
+            <span class="v">{{ m.score }}</span>
+          {% else %}<span class="na">n/a</span>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    <section class="card" id="letter">
+      <div class="card-head">{{ icon("file") }}<h2>Cover letter</h2>
+        {% if letter %}<div class="aside">
+          <a class="btn btn-sm" href="/jobs/{{ c.id }}/letter.pdf" target="_blank" rel="noopener">{{ icon("download") }}PDF</a>
+          <a class="btn btn-sm" href="/jobs/{{ c.id }}/letter.txt" target="_blank" rel="noopener">{{ icon("mail") }}Email text</a>
+        </div>{% endif %}
+      </div>
+      {% if letter %}
+        <div class="small muted">Subject: <b style="color:var(--text)">{{ letter.subject }}</b></div>
+        {% if letter.issues %}
+        <div class="callout bad mt-12">{{ icon("alert") }}<div><b>Check before sending.</b> The fact-check couldn't confirm these against your CV:
+          {% for i in letter.issues %}<div class="mt-8"><q>{{ i.quote }}</q> {{ i.issue }}</div>{% endfor %}</div></div>
+        {% endif %}
+        <div class="letter mt-12">{{ letter.email_text }}</div>
+        <details class="mt-16">
+          <summary>{{ icon("pencil") }}Edit the letter (the PDF follows your edits){{ icon("chevron", "chev") }}</summary>
+          <form class="stack mt-12" hx-post="/jobs/{{ c.id }}/letter/edit" hx-target="#letter-saved">
+            <label><span class="label">Email subject</span><input name="subject" value="{{ letter.subject }}" style="width:100%"></label>
+            <label><span class="label">Email version</span><textarea name="email_text" rows="14">{{ letter.email_text }}</textarea></label>
+            <label><span class="label">PDF version (paragraphs separated by a blank line)</span><textarea name="letter_text" rows="20">{{ letter.letter_text }}</textarea></label>
+            <div class="row"><button class="btn btn-primary">{{ icon("check") }}Save changes</button><span id="letter-saved"></span></div>
+          </form>
+        </details>
+        <hr class="divider">
+        <div class="row wrap small">
+          <span class="grow muted">Written {{ letter.created|local("%d.%m.%Y") }}{% if letter.edited %}, edited {{ letter.edited|local("%d.%m.%Y") }}{% endif %}</span>
+          <span id="letter-new">{% if letter_status %}<span class="note {{ 'busy' if letter_status == 'writing' else 'err' }}">{{ letter_status }}</span>{% endif %}</span>
+          <button class="btn btn-sm" hx-post="/jobs/{{ c.id }}/letter" hx-target="#letter-new" hx-confirm="Write a new cover letter for this job? It replaces the one shown here.">{{ icon("refresh") }}Write a new one</button>
+        </div>
+      {% else %}
+        <div class="row wrap">
+          <div class="grow muted">
+            {% if letter_status == 'writing' %}<span class="note">{{ icon("loader", "spin") }}Writing and fact-checking a cover letter… refresh in a minute or two.</span>
+            {% elif letter_status %}<span class="note err">{{ icon("alert") }}{{ letter_status }}</span>
+            {% elif letter_queued %}Queued: the background job writes it on its next run.
+            {% else %}No cover letter yet. Jobs rated {{ '%g'|format(letter_min) }}+ get one automatically.{% endif %}
+          </div>
+          {% if letter_status != 'writing' %}<button class="btn btn-primary btn-sm" hx-post="/jobs/{{ c.id }}/letter" hx-target="#letter-new">{{ icon("sparkles") }}Write a cover letter</button>{% endif %}
+        </div>
+        <div id="letter-new" class="mt-8"></div>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <div class="card-head">{{ icon("list") }}<h2>Description</h2></div>
+      {% if description %}
+        <div id="desc" class="prose collapsible" data-collapsible>{{ description }}</div>
+        <button type="button" class="btn btn-sm btn-ghost expander" data-expand="desc" data-more="Show full description" data-less="Show less">{{ icon("chevron") }}<span>Show full description</span></button>
+      {% else %}<p class="muted">No description fetched yet.</p>{% endif %}
+    </section>
+  </div>
+
+  <aside class="stack">
+    <section class="card">
+      <div class="card-head">{{ icon("user") }}<h2>Your tracking</h2></div>
+      <div class="status-wide">{% with cid=c.id, current=c.user_status %}{% include "_status.html" %}{% endwith %}</div>
+      <form class="mt-12" hx-post="/jobs/{{ c.id }}/notes" hx-target="#ns">
+        <textarea name="notes" rows="5" placeholder="Notes: contacts, interview dates…">{{ c.user_notes }}</textarea>
+        <div class="row mt-8"><button class="btn btn-sm">Save notes</button><span id="ns"></span></div>
+      </form>
+    </section>
+
+    {% if x %}
+    <section class="card">
+      <div class="card-head">{{ icon("layers") }}<h2>At a glance</h2></div>
+      {% set elig = x.eligible_from_croatia %}
+      <dl class="facts">
+        <dt>Seniority</dt><dd>{{ x.seniority or "—" }}</dd>
+        <dt>Years asked</dt><dd>{{ x.years_required or "—" }}</dd>
+        <dt>Remote</dt><dd>{{ x.remote_policy or "—" }}</dd>
+        <dt>Eligible from Croatia</dt><dd>{{ "yes" if elig is sameas true else ("no" if elig is sameas false else (elig or "—")) }}</dd>
+        {% if x.languages_required %}<dt>Languages</dt><dd>{{ x.languages_required|join(", ") }}</dd>{% endif %}
+      </dl>
+      {% if x.stack %}<div class="subhead mt-16">Stack</div><div class="chips">{% for t in x.stack %}<span class="badge sq">{{ t }}</span>{% endfor %}</div>{% endif %}
+    </section>
+    {% endif %}
+
+    <section class="card">
+      <div class="card-head">{{ icon("globe") }}<h2>Where it's posted</h2></div>
+      <ul class="places">
+      {% for p in postings %}
+        <li>
+          <span class="dot" style="color:{{ 'var(--good)' if p.status == 'open' else 'var(--faint)' }}" title="{{ p.status }}"></span>
+          <div class="grow">
+            <a class="src" href="{{ p.url }}" target="_blank" rel="noopener">{{ p.source }}</a>
+            <div class="when">{{ p.status|capitalize }}{% if p.closed %} {{ p.closed|local("%d.%m.") }}{% endif %} · seen {{ p.first|local("%d.%m.") }}–{{ p.last|local("%d.%m.%Y") }}{% if p.reopen %} · reposted ×{{ p.reopen }}{% endif %}</div>
+          </div>
+          {% if p.apply %}<a class="btn btn-sm" href="{{ p.apply }}" target="_blank" rel="noopener">Apply{{ icon("external") }}</a>{% endif %}
+        </li>
+      {% endfor %}
+      </ul>
+    </section>
+  </aside>
+</div>
+{% endblock %}

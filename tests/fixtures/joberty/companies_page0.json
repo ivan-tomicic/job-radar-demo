@@ -1,0 +1,147 @@
+{
+ "totalPage": 1,
+ "totalElements": 7,
+ "items": [
+  {
+   "jobCount": 0,
+   "name": "Endava Croatia (ex FIVE)",
+   "id": 4527,
+   "rate": 3.9,
+   "industry": "Software",
+   "offices": [
+    "Zagreb (Croatia)",
+    "Osijek (Croatia)",
+    "Split (Croatia)"
+   ],
+   "employeeNumber": "251-500",
+   "aboutCompany": "For the past two decades, we have been redefining how humans interact with technology and the world around them by combining product & technology strategies, intelligent experiences, and world-class engineering to help our clients become more engaging, responsive, and efficient.\n\nWe are passionate a",
+   "profileType": "PAID",
+   "city": "Zagreb (Croatia)",
+   "website": "www.endava.com",
+   "logoFileType": "image/png",
+   "coverImageType": "image/jpeg",
+   "companyUrlName": "endava-croatia-(ex-five)",
+   "reviewCount": 96
+  },
+  {
+   "jobCount": 0,
+   "name": "ReversingLabs",
+   "id": 4892,
+   "rate": 4.0,
+   "industry": "IT Services",
+   "offices": [
+    "Zagreb (Croatia)"
+   ],
+   "employeeNumber": "251-500",
+   "aboutCompany": "ReversingLabs was founded in 2009 with the mission of offering organizations the ultimate in threat detection solutions.\nReversingLabs empowers modern software development and security operations center teams to protect their software releases and organizations from sophisticated software supply cha",
+   "profileType": "PAID",
+   "city": "Zagreb (Croatia)",
+   "website": "https://www.reversinglabs.com/",
+   "logoFileType": "image/png",
+   "coverImageType": "image/jpeg",
+   "companyUrlName": "reversinglabs",
+   "reviewCount": 38
+  },
+  {
+   "jobCount": 0,
+   "name": "Raiffeisenbank Hrvatska",
+   "id": 5448,
+   "rate": 4.4,
+   "industry": "Financial Services",
+   "offices": [
+    "Zagreb (Croatia)",
+    "Osijek (Croatia)"
+   ],
+   "employeeNumber": "1000+",
+   "aboutCompany": "We are here to make it easy for people to manage their money. Through innovative, highly sophisticated technology and great customer service, RBA is redefining people’s relationships with their money by making things simple and stress-free. Our technology and digital solutions aren’t just one of the",
+   "profileType": "PAID",
+   "city": "Zagreb (Croatia)",
+   "website": "https://www.rba.hr/",
+   "logoFileType": "image/jpeg",
+   "coverImageType": "image/jpeg",
+   "companyUrlName": "raiffeisenbank-hrvatska",
+   "reviewCount": 26
+  },
+  {
+   "jobCount": 3,
+   "name": "Ericsson Nikola Tesla",
+   "id": 4500,
+   "rate": 3.9,
+   "industry": "IT Services",
+   "offices": [
+    "Zagreb (Croatia)",
+    "Osijek (Croatia)",
+    "Rijeka (Croatia)",
+    "Split (Croatia)"
+   ],
+   "employeeNumber": "1000+",
+   "aboutCompany": "Ericsson Nikola Tesla Grupa regionalni je isporučitelj informacijsko-komunikacijskih proizvoda i usluga u operatorskom segmentu te isporučitelj inovativnih informacijsko-komunikacijskih rješenja vezanih uz e-zdravstvo, promet, državnu upravu, e-okoliš, komunalne djelatnosti i multimedijsku komunikac",
+   "profileType": "FREE",
+   "city": "Zagreb (Croatia)",
+   "website": "www.ericssonnikolatesla.com",
+   "logoFileType": "image/jpeg",
+   "coverImageType": "image/jpeg",
+   "companyUrlName": "ericsson-nikola-tesla",
+   "reviewCount": 339
+  },
+  {
+   "jobCount": 0,
+   "name": "Q agency Croatia",
+   "id": 4879,
+   "rate": 3.6,
+   "industry": "IT Services",
+   "offices": [
+    "Zagreb (Croatia)",
+    "Zurich (Switzerland)",
+    "London (United Kingdom)"
+   ],
+   "employeeNumber": "251-500",
+   "aboutCompany": "Q is a privately owned and managed software & design agency. Its 300+ full-time experts work in 20 countries around the globe, serving different customers around the world.\n\nRecently, we found ourselves in The 'Top 15 World's Best Agencies' by Clutch and got the 'Best Employer in Croatia' award for ",
+   "profileType": "FREE",
+   "city": "Zagreb (Croatia)",
+   "website": "https://q.agency/",
+   "logoFileType": "image/png",
+   "coverImageType": "image/jpeg",
+   "companyUrlName": "q-agency-croatia",
+   "reviewCount": 142
+  },
+  {
+   "jobCount": 3,
+   "name": "Span",
+   "id": 4952,
+   "rate": 4.1,
+   "industry": "IT Services",
+   "offices": [
+    "Zagreb (Croatia)",
+    "Osijek (Croatia)",
+    "Rijeka (Croatia)",
+    "Ljubljana (Slovenia)",
+    "Kyiv (Ukraine)",
+    "Baku (Azerbaijan)",
+    "Chisinau (Moldova)"
+   ],
+   "employeeNumber": "501-1000",
+   "aboutCompany": "Span je vodeća hrvatska IT kompanija s više od 30 godina iskustva u razvoju i implementaciji naprednih tehnoloških rješenja. Span većinu svojih prihoda ostvaruje na međunarodnim tržištima, a osim u Hrvatskoj, posluje i kroz svoja povezana društva u Europi, Aziji i SAD-u. Od 2021. dionice Spana izlis",
+   "profileType": "FREE",
+   "city": "Zagreb (Croatia)",
+   "website": "www.span.eu",
+   "logoFileType": "image/png",
+   "coverImageType": "image/jpeg",
+   "companyUrlName": "span",
+   "reviewCount": 139
+  },
+  {
+   "jobCount": 0,
+   "name": "Happening",
+   "id": 5545,
+   "industry": "IT Services",
+   "offices": [
+    "Zagreb (Croatia)"
+   ],
+   "employeeNumber": "251-500",
+   "website": "bit.ly/happening_xyz",
+   "companyUrlName": "happening",
+   "reviewCount": 91
+  }
+ ]
+}

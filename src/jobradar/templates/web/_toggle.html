@@ -1,0 +1,1 @@
+<button type="button" class="switch" role="switch" aria-checked="{{ 'true' if on else 'false' }}" title="{{ 'Polled on schedule. Click to switch off' if on else 'Switched off. Click to switch on' }}" hx-post="/sources/{{ sid }}/toggle" hx-swap="outerHTML"></button>

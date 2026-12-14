@@ -1,0 +1,39 @@
+# Example profile — copy to profile.yaml, or generate one with `jobradar profile import path/to/cv`.
+name: Your Name
+full_name: Your Full Name  # signs your cover letters
+mode: hr_only            # hr_only | hr_plus_remote_eu  (re-run `jobradar init` after changing)
+
+preferences:
+  target_roles: [backend developer, full-stack developer, software engineer]
+  seniority: [medior, junior]
+  years_experience: 2    # full-time professional years
+  preferred_stack: [Python, FastAPI, Django, Celery, Java, Spring Boot, TypeScript, JavaScript, React, Angular,
+                    PostgreSQL, Vaadin, AWS, Git, GitHub Actions]
+  open_to_learn: [Go, Kotlin, Node.js, Docker/Kubernetes, LLM/RAG applications]
+  avoid_stack: [SAP/ABAP, Salesforce, manual QA, IT helpdesk/support, embedded firmware]
+  home_city: Zagreb
+  onsite_ok_cities: [Zagreb, Velika Gorica, Samobor, Zaprešić]
+  work_modes: [remote, hybrid, onsite]
+  min_salary_eur_net_month: null   # set e.g. 1800 to make Claude penalise lower stated salaries
+  languages: [Croatian (native), English (fluent)]
+  dealbreakers:
+    - Requires fluency in a language other than Croatian or English (e.g. German)
+    - On-site only outside the Zagreb area with no remote/hybrid option
+    - Mostly non-development work (helpdesk, sales engineering, manual testing, pure project management)
+  notes: >-
+    Free text for Claude: what you enjoy, company types you prefer, anything the CV doesn't say.
+
+weights:   # how much each metric counts in the overall score (renormalised when salary isn't stated)
+  tech_fit: 0.22
+  role_fit: 0.15
+  seniority_fit: 0.15
+  location_fit: 0.12
+  remote_fit: 0.06
+  compensation: 0.08
+  company_quality: 0.10
+  growth: 0.07
+  language_fit: 0.05
+
+cv_markdown: |
+  # Your Name — Software Developer
+  (Paste a Markdown version of your CV here, or run `jobradar profile import cv.pdf.txt`.)

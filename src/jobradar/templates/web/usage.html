@@ -1,0 +1,102 @@
+{% extends "base.html" %}{% from "_macros.html" import icon, meter %}
+{% block title %}Usage · Job Radar{% endblock %}
+{% block content %}
+{% set PROVIDER = {"brightdata": "BrightData", "firecrawl": "Firecrawl", "direct": "Direct", "cache": "Cache"} %}
+<div class="page-head">
+  <div>
+    <h1>Usage</h1>
+    <p>What Job Radar spends: the scraping providers' accounts and this month's ledger, Claude's work over the last 30 days, and the background queue.</p>
+  </div>
+</div>
+
+<h2 class="section-title" style="margin-top:0">{{ icon("globe") }}Scraping providers<span class="aside">BrightData zone: <b>{{ zone or '—' }}</b></span></h2>
+{% if accounts %}
+<div class="grid2">
+  {% for a in accounts %}
+  <section class="card account">
+    <div class="card-head" style="margin-bottom:0">{{ icon("wallet") }}<h2>{{ PROVIDER.get(a.provider, a.provider) }}</h2>
+      {% if not a.error %}<div class="aside">{% if a.expected_bill_usd is not none %}<span class="badge {{ 'warn' if a.expected_bill_usd > 0 else 'good' }}">Expected bill ${{ '%.2f'|format(a.expected_bill_usd) }}</span>{% else %}<span class="badge good">Prepaid plan</span>{% endif %}</div>{% endif %}
+    </div>
+    {% if a.error %}
+      <div class="callout bad">{{ icon("alert") }}<div>{{ a.error }}</div></div>
+    {% else %}
+      <div>
+        {% if a.balance_usd is not none %}<div class="big">${{ '%.2f'|format(a.balance_usd) }}</div><div class="small muted">balance{% if a.pending_usd %} · ${{ '%.2f'|format(a.pending_usd) }} pending{% endif %}</div>
+        {% elif a.left is not none %}<div class="big">{{ "{:,}".format(a.left|int) }}</div><div class="small muted">plan credits left</div>{% endif %}
+      </div>
+      {% if a.included %}
+      <div>
+        <div class="kv"><span>{{ 'Free requests' if a.provider == 'brightdata' else 'Plan credits' }}</span><b>{{ "{:,}".format(a.left|int) }} of {{ "{:,}".format(a.included|int) }} left</b></div>
+        {{ meter(a.included - a.left, a.included) }}
+        <div class="small muted mt-8">{% if a.period_end %}Renews {{ a.period_end }}{% elif a.provider == 'brightdata' %}Resets on the 1st{% endif %}{% if a.reserve %} · the app stops at {{ "{:,}".format(a.reserve|int) }} left{% endif %}</div>
+      </div>
+      {% endif %}
+      <div>
+        <div class="kv"><span>Job Radar this month</span><b>{{ "{:,}".format(a.app_used|int) }}{% if a.app_cap %} / {{ "{:,}".format(a.app_cap|int) }}{% endif %}</b></div>
+        {% if a.app_cap %}{{ meter(a.app_used, a.app_cap) }}{% endif %}
+        <div class="small muted mt-8">{% if a.projected is not none %}~{{ "{:,}".format(a.projected|int) }} projected by the end of the month{% endif %}{% if a.cap_day %} · {{ 'reaches the reserve' if a.reserve else 'reaches its cap' }} around {{ a.cap_day }}{% endif %}</div>
+      </div>
+      {% for w in a.warnings %}<div class="callout warn">{{ icon("alert") }}<div>{{ w }}</div></div>{% endfor %}
+    {% endif %}
+  </section>
+  {% endfor %}
+</div>
+<p class="small muted mt-12">Projected: the app's total by the end of the month at the last 3 days' pace, never above its cap. The expected bill subtracts BrightData's free 5,000.</p>
+{% endif %}
+
+<section class="card flush mt-16">
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Provider</th><th style="width:40%">Used this month</th><th class="num">Cap</th><th class="num">Calls</th><th class="num">List price</th></tr></thead>
+    <tbody>
+    {% for p, r in providers.items() %}
+    <tr>
+      <td><b>{{ PROVIDER.get(p, p) }}</b></td>
+      <td><div class="row" style="gap:12px"><span class="num" style="min-width:56px">{{ "{:,}".format(r.units|int) }}</span>{% if r.cap %}<div class="grow">{{ meter(r.units, r.cap) }}</div>{% endif %}</div></td>
+      <td class="num">{{ "{:,}".format(r.cap|int) if r.cap else '—' }}</td>
+      <td class="num">{{ "{:,}".format(r.calls|int) }}</td>
+      <td class="num">${{ '%.2f'|format(r.cost_usd) }}</td>
+    </tr>
+    {% else %}<tr class="no-rows"><td colspan="5">Nothing fetched this month yet.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<h2 class="section-title">{{ icon("sparkles") }}Claude, last 30 days<span class="aside">via {{ claude_auth }}</span></h2>
+{% if rate.value is not none %}
+<div class="card" style="margin-bottom:16px">
+  <div class="kv"><span>Plan window</span><b>{{ (rate.value * 100)|int }}% used{% if rate.status %} · {{ rate.status }}{% endif %}</b></div>
+  {{ meter(rate.value, 1) }}
+</div>
+{% endif %}
+<section class="card flush">
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Task</th><th>Model</th><th class="num">Calls</th><th class="num">Items</th><th class="num">API-equivalent cost</th></tr></thead>
+    <tbody>
+    {% set ns = namespace(cost=0, calls=0) %}
+    {% for kind, model, n, cost, items in agent %}{% set ns.cost = ns.cost + cost %}{% set ns.calls = ns.calls + n %}
+    <tr><td><b>{{ kind|replace("_", " ")|capitalize }}</b></td><td><span class="badge sq">{{ model }}</span></td><td class="num">{{ "{:,}".format(n) }}</td><td class="num">{{ "{:,}".format(items|int) }}</td><td class="num">${{ '%.2f'|format(cost) }}</td></tr>
+    {% else %}<tr class="no-rows"><td colspan="5">No Claude runs in the last 30 days.</td></tr>{% endfor %}
+    {% if agent %}<tr><td colspan="2" class="muted">Total</td><td class="num"><b>{{ "{:,}".format(ns.calls) }}</b></td><td></td><td class="num"><b>${{ '%.2f'|format(ns.cost) }}</b></td></tr>{% endif %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<h2 class="section-title">{{ icon("hourglass") }}Queue</h2>
+<section class="card flush">
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Kind</th>{% for st in qstatuses %}<th class="num">{{ st }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for kind, by in qmatrix.items() %}
+    <tr><td><b>{{ kind|replace("_", " ")|capitalize }}</b></td>
+      {% for st in qstatuses %}{% set n = by.get(st, 0) %}<td class="num">{% if n %}<span class="{{ 'ink-bad' if st == 'failed' else ('ink-warn' if st == 'pending' else '') }}">{{ "{:,}".format(n) }}</span>{% else %}<span class="zero">–</span>{% endif %}</td>{% endfor %}</tr>
+    {% else %}<tr class="no-rows"><td>The queue is empty.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

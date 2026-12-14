@@ -1,0 +1,69 @@
+{% extends "base.html" %}{% from "_macros.html" import icon, health %}
+{% block title %}Sources · Job Radar{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Sources</h1>
+    <p>Every board, ATS and careers page Job Radar polls. Careers pages are scraped with recipes the recipe agent learned; its notes are its memory for the next repair.</p>
+  </div>
+</div>
+
+<div class="stats" data-facet="group" data-for="#sources" data-toggle>
+  <button type="button" class="stat" data-value="ok" aria-pressed="false"><div class="stat-label"><span class="dot h-ok"></span>Healthy</div><div class="stat-value">{{ groups.ok or 0 }}</div></button>
+  <button type="button" class="stat" data-value="attention" aria-pressed="false"><div class="stat-label"><span class="dot h-degraded"></span>Need attention</div><div class="stat-value">{{ groups.attention or 0 }}</div><div class="stat-sub">degraded, broken or learning</div></button>
+  {% if groups.new %}<button type="button" class="stat" data-value="new" aria-pressed="false"><div class="stat-label"><span class="dot h-new"></span>New</div><div class="stat-value">{{ groups.new }}</div><div class="stat-sub">not run yet</div></button>{% endif %}
+  {% if groups.nojobs %}<button type="button" class="stat" data-value="nojobs" aria-pressed="false"><div class="stat-label"><span class="dot h-no_jobs_page"></span>No jobs page</div><div class="stat-value">{{ groups.nojobs }}</div></button>{% endif %}
+  {% if groups.off %}<button type="button" class="stat" data-value="off" aria-pressed="false"><div class="stat-label"><span class="dot h-disabled"></span>Switched off</div><div class="stat-value">{{ groups.off }}</div><div class="stat-sub">disabled or superseded</div></button>{% endif %}
+</div>
+
+<div class="card toolbar">
+  <label class="field">{{ icon("search") }}<input type="search" placeholder="Search name, key or adapter" autocomplete="off" data-filter="#sources" data-search><kbd>/</kbd></label>
+  <div class="seg" data-facet="kind" data-for="#sources">
+    <button type="button" data-value="" aria-pressed="true">All <span class="n">{{ rows|length }}</span></button>
+    {% for k, label in [("board", "Boards"), ("ats", "ATS"), ("careers", "Careers"), ("remote", "Remote")] %}{% if kinds[k] %}
+    <button type="button" data-value="{{ k }}" aria-pressed="false">{{ label }} <span class="n">{{ kinds[k] }}</span></button>{% endif %}{% endfor %}
+  </div>
+  <span class="spacer"></span>
+  <span class="small muted"><b data-count="#sources">{{ rows|length }}</b> shown</span>
+</div>
+
+<div class="table-wrap">
+<table id="sources">
+  <thead><tr><th>Source</th><th>Kind</th><th>Health</th><th class="num">Open</th><th>Last OK</th><th>Next run</th><th></th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  <tr data-text="{{ (r.name ~ ' ' ~ r.key ~ ' ' ~ r.adapter)|lower }}" data-kind="{{ r.kind }}" data-group="{{ r.group }}">
+    <td style="min-width:240px">
+      <b>{{ r.name }}</b>
+      <div class="key">{{ r.key }} · {{ r.adapter }}{% if r.mode == 'remote_eu' %} · remote EU{% endif %}</div>
+      {# the last run's error, unless it no longer says anything: the source was since judged to have no jobs page,
+         was superseded, or was switched off after a run that was only skipped (Claude window / provider budget) #}
+      {% if r.last and r.last.error and r.health not in ('no_jobs_page', 'superseded') and (r.enabled or r.last.status != 'skipped') %}
+        {% if r.last.status == 'skipped' %}<div class="small muted mt-8">{{ icon("clock") }} Last run skipped, retried automatically: {{ r.last.error[:160] }}</div>
+        {% else %}<div class="small ink-bad mt-8">{{ r.last.error[:200] }}</div>{% endif %}
+      {% endif %}
+      {% if r.recipe or r.notes %}
+      <details class="mt-8"><summary>Recipe &amp; memory{{ icon("chevron", "chev") }}</summary>
+        {% if r.notes %}<pre>{{ r.notes }}</pre>{% endif %}{% if r.recipe %}<pre>{{ r.recipe }}</pre>{% endif %}
+      </details>
+      {% endif %}
+    </td>
+    <td><span class="badge sq">{{ r.kind }}</span></td>
+    <td style="min-width:150px">{{ health(r.health) }}{% if r.reason %}<div class="sub" style="max-width:260px">{{ r.reason[:140] }}</div>{% endif %}</td>
+    <td class="num {{ 'zero' if not r.open }}">{{ r.open }}</td>
+    <td class="small nowrap" title="{{ r.last_ok|local if r.last_ok else '' }}">{{ r.last_ok|ago if r.last_ok else '–' }}</td>
+    <td class="small nowrap">{{ r.next|local("%d.%m. %H:%M") if r.next and r.enabled else ('off' if not r.enabled else '–') }}</td>
+    <td>
+      <div class="actions">
+        <button class="btn btn-sm btn-icon" hx-post="/sources/{{ r.id }}/run" hx-swap="outerHTML" title="Run this source now" aria-label="Run now">{{ icon("play") }}</button>
+        {% if r.kind in ('careers', 'ats') %}<button class="btn btn-sm btn-icon" hx-post="/sources/{{ r.id }}/learn" hx-swap="outerHTML" title="Re-learn: queue the recipe agent for this page" aria-label="Re-learn">{{ icon("refresh") }}</button>{% else %}<span class="btn-sm btn-icon" style="display:inline-block"></span>{% endif %}
+        {% with sid=r.id, on=r.enabled %}{% include "_toggle.html" %}{% endwith %}
+      </div>
+    </td>
+  </tr>
+  {% endfor %}
+  <tr class="no-rows" hidden><td colspan="7">No sources match.</td></tr>
+  </tbody>
+</table>
+</div>
+{% endblock %}

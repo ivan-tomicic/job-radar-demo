@@ -1,0 +1,68 @@
+{% extends "base.html" %}{% from "_macros.html" import icon, avatar %}
+{% block title %}Companies · Job Radar{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Companies</h1>
+    <p>Employers Job Radar knows about. <b>Active</b> ones are tracked on their own careers page or ATS; <b>candidates</b> came from a list (Joberty's directory, the court register) and wait for Claude's triage; <b>harvested</b> ones were seen on a board and not triaged yet; <b>ignored</b> ones Claude dropped (the reason is under the name).</p>
+    {% if register %}<p class="small muted">{{ icon("calendar") }} Court register: last imported {{ register.at|local("%d.%m.%Y") }}{% if register.new is not none %} ({{ "{:,}".format(register.new) }} new){% endif %}{% if register.next %}, next import automatically around {{ register.next|local("%d.%m.%Y") }}{% endif %}.{% if register.error %} <span class="ink-bad">The last try failed ({{ register.error }}); it retries every 6 hours.</span>{% endif %}</p>{% endif %}
+  </div>
+</div>
+
+{# searched, filtered and paged on the server. Each answer brings the status buttons back with counts for the new
+   search (hx-select-oob), so a button must not send the request itself (htmx would look up hx-select from a clicked
+   element it has just swapped out, and paste the whole page): app.js turns a click on [data-set] into "set the field,
+   submit the form". The hrefs are for opening in a new tab and for no JS. #}
+<form class="card toolbar" method="get" action="/companies" data-defaults='{"q": "", "status": ""}'
+      hx-get="/companies" hx-target="#results" hx-select="#results" hx-select-oob="#company-status" hx-swap="outerHTML"
+      hx-push-url="true" hx-trigger="input changed delay:300ms from:#q, submit" hx-indicator="#results">
+  <label class="field">{{ icon("search") }}<input id="q" type="search" name="q" value="{{ q }}" placeholder="Search name, website, city or Claude's note" autocomplete="off" data-search><kbd>/</kbd></label>
+  <div class="seg" id="company-status" role="group" aria-label="Status">
+    <input type="hidden" name="status" value="{{ status }}">
+    <a href="{{ status_urls[''] }}" data-set="status" data-value="" class="{{ 'on' if not status }}">All <span class="n">{{ "{:,}".format(matched) }}</span></a>
+    {% for st in ["active", "candidate", "harvested", "ignored"] %}{% if statuses[st] or status == st %}
+    <a href="{{ status_urls[st] }}" data-set="status" data-value="{{ st }}" class="{{ 'on' if status == st }}">{{ st|capitalize }} <span class="n">{{ "{:,}".format(statuses[st]) }}</span></a>{% endif %}{% endfor %}
+  </div>
+</form>
+
+<section id="results" class="results">
+  <div class="results-head">
+    <span>{% if total > rows|length %}<b>{{ "{:,}".format(first) }}–{{ "{:,}".format(first + rows|length - 1) }}</b> of {{ "{:,}".format(total) }} companies{% else %}<b>{{ "{:,}".format(total) }}</b> compan{{ 'y' if total == 1 else 'ies' }}{% endif %}</span>
+    {% if q or status %}<a class="btn btn-sm btn-ghost" href="/companies">{{ icon("x") }}Clear filters</a>{% endif %}
+  </div>
+  <div class="table-wrap">
+  <table id="companies">
+    <thead><tr><th>Company</th><th>Status</th><th class="num">Open IT jobs</th><th>Posts on</th><th>Tracked via</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr>
+      <td style="min-width:240px">
+        <div class="row" style="gap:10px;align-items:flex-start">
+          {{ avatar(r.name, "sm") }}
+          <div class="grow"><b>{{ r.name }}</b>
+            {% if r.website or r.careers %}<div class="sub">{% if r.website %}<a href="{{ r.website }}" target="_blank" rel="noopener">{{ r.website|replace("https://", "")|replace("http://", "")|replace("www.", "")|trim("/") }}</a>{% endif %}{% if r.careers %}{% if r.website %} · {% endif %}<a href="{{ r.careers }}" target="_blank" rel="noopener">careers</a>{% endif %}</div>{% endif %}
+            {% if r.triage %}<div class="sub {{ 'ink-bad' if r.triage.startswith('dead') else '' }}" title="Claude's triage ({{ r.found }})">{{ icon("sparkles") }} {{ r.triage }}</div>{% endif %}
+          </div>
+        </div>
+      </td>
+      <td><span class="badge {{ {'active': 'good', 'candidate': 'info', 'ignored': 'outline'}.get(r.status, '') }}">{{ r.status }}</span></td>
+      <td class="num {{ 'zero' if not r.open }}">{{ r.open or '–' }}</td>
+      <td style="min-width:200px"><div class="chips">{% for ch in r.channels %}<span class="badge sq">{{ ch }}</span>{% endfor %}</div></td>
+      <td><div class="chips">{% for v in r.via %}<span class="badge outline" title="{{ v.health|replace('_', ' ') }}"><span class="dot h-{{ v.health }}"></span>{{ v.adapter }}</span>{% else %}<span class="faint">–</span>{% endfor %}</div></td>
+    </tr>
+    {% else %}
+    <tr class="no-rows"><td colspan="5">No companies match.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if pages > 1 %}
+  <nav class="pager" aria-label="Pages" hx-target="#results" hx-select="#results" hx-swap="outerHTML show:window:top"
+       hx-push-url="true" hx-indicator="#results">
+    {% if prev_url %}<a href="{{ prev_url }}" hx-get="{{ prev_url }}" rel="prev" aria-label="Previous page">{{ icon("arrow-left") }}<span class="pager-word">Previous</span></a>{% else %}<span aria-disabled="true">{{ icon("arrow-left") }}<span class="pager-word">Previous</span></span>{% endif %}
+    {% for n, u in pager %}{% if n %}<a href="{{ u }}" hx-get="{{ u }}"{% if n == page_no %} class="on" aria-current="page"{% endif %}>{{ n }}</a>{% else %}<span class="gap">…</span>{% endif %}{% endfor %}
+    {% if next_url %}<a href="{{ next_url }}" hx-get="{{ next_url }}" rel="next" aria-label="Next page"><span class="pager-word">Next</span><span class="flip-x">{{ icon("arrow-left") }}</span></a>{% else %}<span aria-disabled="true"><span class="pager-word">Next</span><span class="flip-x">{{ icon("arrow-left") }}</span></span>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

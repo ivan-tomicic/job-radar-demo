@@ -1,0 +1,32 @@
+# secrets & personal files: your keys, your CV (profile.yaml), your settings and your own cover letters
+.env
+profile.yaml
+config.yaml
+cover_letter_examples/*
+!cover_letter_examples/.gitkeep
+data/backups/
+data/*.db
+data/*.db-*
+data/cache/
+data/agent_runs/
+data/exports/
+data/outbox/
+data/claude_cwd/
+data/tick.lock
+data/*.log
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# editors / OS
+.idea/
+.vscode/
+.DS_Store
