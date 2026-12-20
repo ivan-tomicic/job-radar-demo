@@ -192,6 +192,48 @@ def test_market_counts_flows_over_complete_days(db):
     assert sum(v for _, v in market.series("new_it_jobs", days=7)) == 3.0
 
 
+def test_market_snapshot_describes_the_ads_and_how_they_fit_you(db):
+    from fastapi.testclient import TestClient
+
+    from jobradar import market
+    from jobradar.db.models import MarketSnapshot
+    from jobradar.settings import load_profile
+    from jobradar.web.app import create_app
+
+    ids = _ingest_three(db)  # all three triaged as a hybrid, medior Python job asking for 2 years; two rated, 9 and 6
+    llm_queue.drain(claude=fake_claude_factory({ids[0]: 9, ids[1]: 6, ids[2]: 3}, {ids[0]: 9, ids[1]: 6}, []))
+    market.snapshot()
+    with db.session_scope() as s:
+        snap = {(r.metric, r.dimension): r.value for r in s.scalars(
+            select(MarketSnapshot).where(MarketSnapshot.day == utcnow().date(), MarketSnapshot.scope == "all"))}
+    assert snap[("by_work_mode", "hybrid")] == 3 and snap[("by_years_required", "2")] == 3
+    assert snap[("by_tech_seniority", "Python|mid")] == 3 and snap[("by_tech", "Python")] == 3
+    assert snap[("channel_only", "Fake")] == 3 and snap[("jobs_on_several_channels", "")] == 0, "one board only"
+    assert snap[("ads_with_salary", "")] == 0
+    assert [snap[("fit_funnel", k)] for k in ("open", "rated", "maybe", "apply", "strong")] == [3, 2, 2, 1, 1]
+    assert snap[("fit_factor_avg", "tech_fit")] == 7.5 and snap[("fit_factor_n", "tech_fit")] == 2
+    assert snap[("fit_factor_low", "tech_fit")] == 0
+    assert ("fit_factor_avg", "compensation") not in snap, "no salary stated: left out, not averaged as 0"
+
+    assert market._levels([("unknown", 5), ("senior", 9), ("junior", 2), ("principal", 1)]) == [
+        ("Junior", 2), ("Senior", 9), ("Principal", 1), ("Not stated", 5)], "levels in order, then the rest"
+    assert market._cities([("Zagreb", 9), ("unknown", 4), ("Split", 2)], n=2) == [("Zagreb", 9), ("Not stated", 4)]
+    view = market.dashboard()
+    mine = load_profile().preferences.years_experience
+    assert view["sub"]["funnel"] == "Claude says apply to 1 of the 3 open IT jobs; 1 is rated 8 or more"
+    assert view["sub"]["work_mode"] == "Of the 3 ads that say: 0% remote, 100% hybrid, 0% on-site"
+    assert view["sub"]["channels"].startswith("0% of open IT jobs were found only on the companies' own")
+    assert view["sub"]["experience"].startswith(f"{3 if mine >= 2 else 0} of the 3 ads that state it")
+    assert view["data"]["tech"]["rows"] == [["Python", [0, 3, 0, 0]]]
+    assert view["kpi"]["salary"] == (0, 0) and view["kpi"]["tech"] == ("Python", 3)
+
+    html = TestClient(create_app()).get("/market").text
+    for text in ("Where the open jobs were found", "What holds your matches back", "From the market to your shortlist",
+                 "Experience asked for", "Ads with a salary", "Intern or junior", "Verdict maybe or apply"):
+        assert text in html, text
+    assert '<td>Tech stack</td><td class="num">7.5</td>' in html, "the factors' table view"
+
+
 def test_rescore_leaves_jobs_waiting_for_a_fresh_rating_alone(db):
     ids = _ingest_three(db)
     llm_queue.drain(claude=fake_claude_factory({ids[0]: 9, ids[1]: 9, ids[2]: 3}, {ids[0]: 9, ids[1]: 9}, []))

@@ -59,6 +59,12 @@
   --series-1: #4f46e5;
   --chart-grid: #eceef2;
   --chart-axis: #d2d5dc;
+  /* ordered parts (junior -> medior -> senior): one indigo ramp around the accent, the senior end furthest from the
+     surface; validated as an ordinal ramp (dataviz validate_palette.js --ordinal, light end 2.5:1) */
+  --ramp-1: #949cf7;
+  --ramp-2: #4f46e5;
+  --ramp-3: #312e81;
+  --chart-context: #b9bdc8;  /* "not stated" / "also elsewhere": context that recedes behind the data */
 }
 
 :root[data-theme="dark"] {
@@ -108,6 +114,11 @@
   --series-1: #818cf8;
   --chart-grid: #24262d;
   --chart-axis: #353843;
+  /* the same ramp stepped for the dark surface: senior brightest (dark end 3.1:1 on #15161a) */
+  --ramp-1: #5157cc;
+  --ramp-2: #818cf8;
+  --ramp-3: #c7cdfd;
+  --chart-context: #474a55;
 }
 
 /* Theme switches fade instead of snapping (app.js adds the class for a moment). */
@@ -189,7 +200,8 @@ code { background: var(--surface-3); padding: 1px 5px; border-radius: 5px; }
 }
 .profile { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 4px; }
 .profile b { display: block; font-size: 13px; font-weight: 600; }
-.profile span { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* the text column only: a bare `.profile span` also matched the avatar and turned its centring grid into a block */
+.profile .grow span { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .theme-switch {
   display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px;
@@ -471,40 +483,51 @@ a.badge:hover { text-decoration: none; filter: brightness(.97); }
 }
 
 /* tracking status, coloured by state: the pills on the cards and the dots in the jobs status menu share these */
-:is(select.status, .sdot) { --st: var(--muted); --st-ink: var(--text-2); --st-soft: var(--surface-3); }
-:is(select.status, .sdot)[data-status="new"] { --st: var(--info); --st-ink: var(--info-ink); --st-soft: var(--info-soft); }
-:is(select.status, .sdot)[data-status="interested"] { --st: var(--warn); --st-ink: var(--warn-ink); --st-soft: var(--warn-soft); }
-:is(select.status, .sdot)[data-status="applied"] { --st: var(--accent); --st-ink: var(--accent-ink); --st-soft: var(--accent-soft); }
-:is(select.status, .sdot)[data-status="interview"] { --st: var(--pink); --st-ink: var(--pink-ink); --st-soft: var(--pink-soft); }
-:is(select.status, .sdot)[data-status="offer"] { --st: var(--good); --st-ink: var(--good-ink); --st-soft: var(--good-soft); }
-:is(select.status, .sdot)[data-status="rejected"] { --st: var(--bad); --st-ink: var(--bad-ink); --st-soft: var(--bad-soft); }
-:is(select.status, .sdot)[data-status="hidden"] { --st: var(--faint); --st-ink: var(--muted); --st-soft: transparent; }
-select.status {
-  height: 30px; border-radius: 999px; border-color: transparent; padding: 0 28px 0 25px;
-  font-size: 12.5px; font-weight: 600; text-transform: capitalize;
-  background-color: var(--st-soft); color: var(--st-ink);
-  background-image: radial-gradient(circle at 14px 50%, var(--st) 0 3.5px, transparent 4.2px), var(--chevron);
-  background-position: 0 0, right 8px center; background-size: auto, 14px;
+:is(.select.status, .sdot) { --st: var(--muted); --st-ink: var(--text-2); --st-soft: var(--surface-3); }
+:is(.select.status, .sdot)[data-status="new"] { --st: var(--info); --st-ink: var(--info-ink); --st-soft: var(--info-soft); }
+:is(.select.status, .sdot)[data-status="interested"] { --st: var(--warn); --st-ink: var(--warn-ink); --st-soft: var(--warn-soft); }
+:is(.select.status, .sdot)[data-status="applied"] { --st: var(--accent); --st-ink: var(--accent-ink); --st-soft: var(--accent-soft); }
+:is(.select.status, .sdot)[data-status="interview"] { --st: var(--pink); --st-ink: var(--pink-ink); --st-soft: var(--pink-soft); }
+:is(.select.status, .sdot)[data-status="offer"] { --st: var(--good); --st-ink: var(--good-ink); --st-soft: var(--good-soft); }
+:is(.select.status, .sdot)[data-status="rejected"] { --st: var(--bad); --st-ink: var(--bad-ink); --st-soft: var(--bad-soft); }
+:is(.select.status, .sdot)[data-status="hidden"] { --st: var(--faint); --st-ink: var(--muted); --st-soft: transparent; }
+.select.status > .select-like {
+  height: 30px; gap: 7px; padding: 0 8px 0 11px; border-color: transparent; border-radius: 999px;
+  background: var(--st-soft); color: var(--st-ink); font-size: 12.5px; font-weight: 600;
 }
-select.status[data-status="hidden"] {
-  border: 1px dashed var(--border-strong);
-  background-image: radial-gradient(circle at 14px 50%, transparent 0 2.4px, var(--st) 2.8px 3.8px, transparent 4.3px), var(--chevron);
-}
-select.status:hover { border-color: color-mix(in srgb, var(--st) 45%, transparent); }
-select.status option { background: var(--surface); color: var(--text); }
-.status-wide select.status { width: 100%; height: 36px; border-radius: var(--radius-sm); }
+.select.status > .select-like::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st); }
+.select.status[data-status="hidden"] > .select-like { border: 1px dashed var(--border-strong); }
+.select.status[data-status="hidden"] > .select-like::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--st); }
+.select.status > .select-like:hover { border-color: color-mix(in srgb, var(--st) 45%, transparent); }
+.select.status.open > .select-like, .select.status > .select-like:focus-visible { border-color: var(--accent); }
+.status-wide .select.status { display: flex; }
+.status-wide .select.status > .select-like { width: 100%; height: 36px; border-radius: var(--radius-sm); }
+.job-side .menu { left: auto; right: 0; }  /* the pill sits at the card's right edge */
+.job:has(.select.open) { z-index: 2; opacity: 1; }  /* an open status menu stays above the cards below, undimmed */
 
-/* dropdown menu (the jobs status filter): <details class="dropdown"><summary class="select-like">…</summary>
-   <div class="menu">…</div></details>. app.js closes it on outside clicks and Escape. */
-.dropdown { position: relative; }
-.dropdown > summary.select-like {
-  display: inline-flex; align-items: center; gap: 8px; height: 34px; max-width: 100%; padding: 0 30px 0 11px;
-  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
-  background: var(--surface) var(--chevron) no-repeat right 9px center / 14px;
-  color: var(--text); font-size: 14px; font-weight: 400; white-space: nowrap; transition: border-color .15s, box-shadow .15s;
+/* dropdowns: <div class="select" data-select> takes one choice, in place of a <select> (the `select` macro);
+   <details class="dropdown" data-multi> takes several (the jobs status filter). Both show a .select-like trigger
+   that opens a .menu; app.js runs them, and closes them on outside clicks and Escape. */
+.select, .dropdown { position: relative; }
+.select { display: inline-flex; max-width: 100%; }
+.select-like {
+  display: inline-flex; align-items: center; gap: 8px; height: 34px; max-width: 100%; padding: 0 9px 0 11px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface);
+  color: var(--text); font-size: 14px; font-weight: 400; white-space: nowrap; cursor: pointer; user-select: none;
+  transition: border-color .15s, box-shadow .15s;
 }
-.dropdown > summary.select-like:focus-visible, .dropdown[open] > summary.select-like { outline: none; border-color: var(--accent); box-shadow: var(--focus); }
-.dropdown > summary.select-like > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.select-like::after {  /* the chevron, turned over while the menu is open */
+  content: ""; flex: none; width: 14px; height: 14px; margin-left: auto;
+  background: var(--chevron) center / 14px no-repeat; transition: transform .15s;
+}
+.select.open > .select-like::after, .dropdown[open] > .select-like::after { transform: rotate(180deg); }
+.select-like:focus-visible, .select.open > .select-like, .dropdown[open] > .select-like {
+  outline: none; border-color: var(--accent); box-shadow: var(--focus);
+}
+.select-like > span:last-of-type { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.select-value { display: grid; }
+.select-value > span { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; }
+.select-value > [aria-hidden] { visibility: hidden; }
 .dots { display: inline-flex; align-items: center; gap: 3px; flex: none; }
 .dots:empty { display: none; }
 .sdot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--st); }
@@ -512,8 +535,20 @@ select.status option { background: var(--surface); color: var(--text); }
 .menu {
   position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; width: 300px; max-width: calc(100vw - 24px); padding: 6px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
+  animation: menu-in .14s ease-out;
 }
 .menu.flip { left: auto; right: 0; }
+.menu.up { top: auto; bottom: calc(100% + 6px); animation-name: menu-in-up; }
+@keyframes menu-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes menu-in-up { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { .menu { animation: none; } }
+.select > .menu { width: max-content; min-width: 100%; max-height: min(340px, 70vh); overflow-y: auto; }
+.select .menu-item { white-space: nowrap; }
+.select .menu-item:hover { background: none; }  /* app.js moves .active with the pointer and the keys alike */
+.select .menu-item.active { background: var(--hover); }
+.select .menu-item[aria-selected="true"] { color: var(--accent-ink); font-weight: 600; }
+.select .menu-item .tick { flex: none; width: 15px; height: 15px; visibility: hidden; }
+.select .menu-item[aria-selected="true"] .tick { visibility: visible; }
 .menu-label { padding: 8px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
 .menu-sep { height: 1px; margin: 6px 4px; background: var(--border); }
 .menu-item {
@@ -659,6 +694,19 @@ td.err { color: var(--bad-ink); }
 .chart-card.as-table .chart { display: none; }
 .chart-card.as-table .data-table { display: block; }
 .data-table td, .data-table th { padding: 7px 10px; }
+.chart-sub { margin: 3px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 10px; font-size: 12px; color: var(--text-2); }
+.chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.chart-legend i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+/* the key to the dashed lines on the open-jobs chart (changes in what Job Radar tracks) */
+.chart-events { margin-top: 12px; font-size: 12px; color: var(--muted); }
+.chart-events p { margin: 0 0 7px; }
+.chart-events ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.chart-events li { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); cursor: help; }
+.chart-events .ev-n { display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--text-2); color: var(--surface); font-size: 10.5px; font-weight: 600; }
+.chart-events .ev-day { color: var(--muted); font-variant-numeric: tabular-nums; }
+.chart-card.as-table .chart-events, .chart-card.as-table .chart-legend { display: none; }
 
 /* ------------------------------------------------------------------ usage */
 .account { display: flex; flex-direction: column; gap: 14px; }
@@ -670,9 +718,9 @@ td.err { color: var(--bad-ink); }
 /* ------------------------------------------------------------------ phones (last, so it wins over the rules above) */
 @media (max-width: 620px) {
   .toolbar .field { flex-basis: 100%; }
-  .toolbar select { flex: 1 1 140px; }
+  .toolbar .select { flex: 1 1 140px; }
   .toolbar .dropdown { flex: 1 1 100%; }
-  .toolbar .dropdown > summary.select-like { width: 100%; }
+  .toolbar :is(.select, .dropdown) > .select-like { width: 100%; }
   .toolbar .menu { width: 100%; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .stat { padding: 12px 14px; }

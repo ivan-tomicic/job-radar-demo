@@ -23,9 +23,10 @@ user's CV by Claude. Python 3.13 + uv, SQLAlchemy/Alembic (SQLite default), Fast
 - `pipeline/` ingest (diff: baseline/new/closed/repost), dedup (clusters), prefilter, llm_queue (Haiku triage → Opus rating), notify
 - `cover_letters.py` Opus cover letters for jobs ≥ 8 (email + PDF versions), fact-checked against the CV; examples in `cover_letter_examples/`
 - `discovery/` seed list, careers finder, monthly discovery, Joberty directory + court register imports
-  (`joberty.py`, `sudreg.py`, the register re-imported by the tick every 3 weeks) triaged by Haiku and looked up a little each tick (`triage.py`) · `market.py` snapshots · `scheduler.py` the tick
+  (`joberty.py`, `sudreg.py`, the register re-imported by the tick every 3 weeks) triaged by Haiku and looked up a little each tick (`triage.py`) · `market.py` nightly snapshots + the Market page's charts (`dashboard()`) · `scheduler.py` the tick
 - `web/` dashboard (Jinja + HTMX; design tokens and light/dark themes in `web/static/app.css`, templates in
-  `templates/web/`) · `mcp_server.py` tools for interactive sessions (see `.mcp.json`)
+  `templates/web/`; dropdowns use the `select` macro in `_macros.html`, not a native `<select>`) · `mcp_server.py`
+  tools for interactive sessions (see `.mcp.json`)
 
 ## Commands
 - Tests (offline, fixtures only): `uv run pytest -q`
@@ -35,3 +36,5 @@ user's CV by Claude. Python 3.13 + uv, SQLAlchemy/Alembic (SQLite default), Fast
 - Broken careers-page recipe → skill `learn-careers-page` (MCP tools: source_memory → fetch_page → test_recipe → save_recipe).
 - Broken built-in board/ATS adapter → skill `fix-adapter` (fixture first, then parser, then test).
 - New companies to track → skill `discover-companies`. Reviewing matches → skill `review-matches`.
+- A change that adds or retires many sources at once → add it to `market_events` in `config.yaml`: the market page
+  marks it on the "Open IT jobs" chart, so the jump in the count isn't read as hiring.

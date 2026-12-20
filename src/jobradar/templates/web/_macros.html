@@ -1,7 +1,29 @@
-{# Shared pieces. Import with {% from "_macros.html" import icon, ring, verdict, health, avatar %} #}
+{# Shared pieces. Import with {% from "_macros.html" import icon, ring, verdict, health, avatar, select %} #}
 
 {% macro icon(name, cls="") -%}
 <svg class="icon {{ cls }}" aria-hidden="true"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}
+
+{# A dropdown in place of a <select>. The hidden input is the form field; the combobox opens a listbox of `options`,
+   (value, label) pairs. app.js runs it (pointer, keys, type-ahead) and on a pick sets the input and fires `change` on
+   it as a <select> would, so a form's hx-trigger or the input's own hx-post (`attrs`) sends it. `id` must be unique on
+   the page: htmx gives the focus back to it after a swap. `dots` puts a tracking-status dot by each option.
+   The labels stacked in .select-value keep the trigger as wide as the longest one, so picking one doesn't move the
+   controls next to it. #}
+{% macro select(name, options, value, label, id, cls="", attrs={}, dots=false) -%}
+{%- set cur = options|selectattr(0, "eq", value)|first|default(options[0]) -%}
+<div class="select{{ ' ' ~ cls if cls }}" data-select{% if dots %} data-status="{{ cur[0] }}"{% endif %}>
+  <input type="hidden" name="{{ name }}" value="{{ cur[0] }}"{{ attrs|xmlattr }}>
+  <div class="select-like" id="{{ id }}" role="combobox" tabindex="0" aria-haspopup="listbox" aria-expanded="false" aria-controls="{{ id }}-list" aria-label="{{ label }}">
+    <span class="select-value"><span data-select-label>{{ cur[1] }}</span>{% for _, text in options %}<span aria-hidden="true">{{ text }}</span>{% endfor %}</span>
+  </div>
+  <div class="menu" id="{{ id }}-list" role="listbox" aria-label="{{ label }}" hidden>
+    {%- for v, text in options %}
+    <div class="menu-item" id="{{ id }}-{{ loop.index }}" role="option" data-value="{{ v }}" aria-selected="{{ 'true' if v == cur[0] else 'false' }}">
+      {%- if dots %}<i class="sdot" data-status="{{ v }}"></i>{% endif %}<span class="grow">{{ text }}</span>{{ icon("check", "tick") }}</div>
+    {%- endfor %}
+  </div>
+</div>
 {%- endmacro %}
 
 {# Claude's 0–10 rating as a ring; unrated jobs show their Haiku triage score in a dashed ring. #}

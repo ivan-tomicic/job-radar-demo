@@ -6,7 +6,7 @@ It watches the job boards, LinkedIn and individual companies' careers pages, kee
 database, notices which postings are *actually new* (not the evergreen ads that sit on careers pages for months),
 has Claude rate each new match against your CV, and emails you the good ones. It also writes a cover letter for
 every strong match and tracks the market: how many IT jobs are open, which technologies and employers are hiring,
-where.
+where, at what level, and how well the jobs fit you.
 
 > This is a public copy of a tool I run every day for my own job search, built with Claude Code. Your CV, settings,
 > database and cover letters stay on your machine: they are gitignored and never part of the repo.

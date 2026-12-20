@@ -123,6 +123,7 @@ def _ago(dt: datetime | None) -> str:
 
 
 TEMPLATES.env.filters.update(hue=_hue, initials=_initials, local=_local, ago=_ago)
+TEMPLATES.env.globals["status_options"] = [(st, st.capitalize()) for st in STATUSES]  # the status pill (_status.html)
 
 
 def _asset_version() -> str:
@@ -271,7 +272,7 @@ def create_app() -> FastAPI:
             data["letter"] = letter_card(s, card)
             data["letter_queued"] = s.scalar(select(LLMTask.id).where(
                 LLMTask.kind == "cover_letter", LLMTask.ref_id == cid, LLMTask.status.in_(("pending", "running")))) is not None
-        return page(request, "job.html", statuses=STATUSES, letter_status=writing.get(cid),
+        return page(request, "job.html", letter_status=writing.get(cid),
                     letter_min=config().cover_letters.min_score, **data)
 
     # ------------------------------------------------------------ cover letters
@@ -353,7 +354,8 @@ def create_app() -> FastAPI:
             c = s.get(JobCluster, cid)
             if c is not None and status in STATUSES:
                 c.user_status, c.user_status_at = status, utcnow()
-        return TEMPLATES.TemplateResponse(request, "_status.html", {"cid": cid, "current": status, "statuses": STATUSES})
+            current = c.user_status if c is not None else status  # the pill shows what is stored
+        return TEMPLATES.TemplateResponse(request, "_status.html", {"cid": cid, "current": current})
 
     @app.post("/jobs/{cid}/notes", response_class=HTMLResponse)
     def set_notes(cid: int, notes: str = Form("")):
@@ -466,26 +468,10 @@ def create_app() -> FastAPI:
     # ------------------------------------------------------------ market & usage
     @app.get("/market", response_class=HTMLResponse)
     def market(request: Request):
-        from jobradar.market import latest, series
+        from jobradar.market import dashboard
 
-        data = {
-            "open": [(d.isoformat(), v) for d, v in series("open_it_jobs", days=120)],
-            "new": [(d.isoformat(), v) for d, v in series("new_it_jobs", days=120)],
-            "tech": latest("by_tech")[:15], "companies": latest("top_companies")[:12], "cities": latest("by_city")[:10],
-            "seniority": latest("by_seniority"),
-        }
-        with session_scope() as s:  # snapshots keep normalised names ("globallogic"); show the company's own
-            names = dict(s.execute(select(Company.norm_name, Company.name).where(
-                Company.norm_name.in_([k for k, _ in data["companies"]]))).all())
-        data["companies"] = [(names.get(k) or k.title(), v) for k, v in data["companies"]]
-        opened, new = [v for _, v in data["open"]], [v for _, v in data["new"]]
-        kpi = {"open": opened[-1] if opened else None,
-               "open_delta": opened[-1] - opened[-8] if len(opened) >= 8 else None,
-               "new7": sum(new[-7:]) if new else None,
-               "new_delta": sum(new[-7:]) - sum(new[-14:-7]) if len(new) >= 14 else None,
-               "tech": data["tech"][0] if data["tech"] else None,
-               "company": data["companies"][0] if data["companies"] else None}
-        return page(request, "market.html", data=data, kpi=kpi, data_json=json.dumps(data, default=str))
+        view = dashboard()
+        return page(request, "market.html", **view, data_json=json.dumps(view["data"], default=str))
 
     @app.get("/usage", response_class=HTMLResponse)
     def usage(request: Request):

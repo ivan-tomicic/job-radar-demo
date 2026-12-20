@@ -26,10 +26,43 @@ def test_pages_render_and_status_update(db):
         cid = s.scalar(select(JobCluster.id))
     assert c.get(f"/jobs/{cid}").status_code == 200
     r = c.post(f"/jobs/{cid}/status", data={"status": "applied"})
-    assert r.status_code == 200 and 'value="applied" selected' in r.text
-    assert 'data-status="applied"' in r.text, "the select carries its state for the status colours"
+    assert r.status_code == 200 and '<input type="hidden" name="status" value="applied"' in r.text
+    assert 'class="select status" data-select data-status="applied"' in r.text, "the pill's colour follows its state"
+    assert '<span data-select-label>Applied</span>' in r.text
+    assert f'hx-post="/jobs/{cid}/status"' in r.text, "a pick posts the status"
+    assert 'hx-target="closest .select"' in r.text, "and the reply replaces the whole pill"
     with db.session_scope() as s:
         assert s.get(JobCluster, cid).user_status == "applied"
+    r = c.post(f"/jobs/{cid}/status", data={"status": "nonsense"})
+    assert 'name="status" value="applied"' in r.text, "an unknown status keeps the stored one, and the pill shows it"
+
+
+def test_jobs_filters_are_dropdowns_that_show_the_current_choice(db):
+    import re
+
+    from jobradar.web.app import create_app
+
+    sid = _make_source(db, key="fake:dropdowns")
+    FakeAdapter.drafts = [_draft("1", "Python Backend Developer")]
+    run_source(sid, router=FakeRouter())
+    html = TestClient(create_app()).get("/jobs?unrated=1&mode=hr&min=6.5&sort=new").text
+    assert "<select" not in html, "no native selects left"
+
+    def dropdown(name: str) -> tuple[str, str, list[str]]:
+        """(the input's value, the trigger's label, the options marked selected) of one dropdown"""
+        start = rf'<div class="select[^"]*" data-select[^>]*>\s*<input type="hidden" name="{name}"'
+        block = re.search(start + r".*?</div>\s*</div>", html, re.S).group(0)
+        value = re.search(r'value="([^"]*)"', block).group(1)
+        label = re.search(r"<span data-select-label>(.*?)</span>", block).group(1)
+        return value, label, re.findall(r'data-value="([^"]*)" aria-selected="true"', block)
+
+    assert dropdown("mode") == ("hr", "Croatia", ["hr"])
+    assert dropdown("min") == ("6.5", "Score ≥ 6.5", ["6.5"])
+    assert dropdown("sort") == ("new", "Newest first", ["new"])
+    assert dropdown("verdict") == ("", "Any verdict", [""]), "the default"
+    assert dropdown("status") == ("new", "New", ["new"]), "the job's status pill"
+    assert html.count('role="combobox"') == 5, "four filters and the job's pill"
+    assert 'aria-controls="f-mode-list"' in html and 'id="f-mode-list" role="listbox"' in html
 
 
 def test_jobs_status_filter_takes_bundles_and_any_mix(db):
@@ -174,3 +207,39 @@ def test_companies_page_is_searched_filtered_and_paged_on_the_server(db):
     assert "hx-get" not in seg and seg.count('data-set="status"') == 2
     assert ">Active <" not in html, "statuses with no match under the search are left out"
     assert "No companies match." in c.get("/companies?q=nothing-like-this").text
+
+
+def test_market_chart_marks_changes_in_what_is_tracked(db, tmp_path):
+    from datetime import timedelta
+
+    from jobradar import market, settings
+    from jobradar.db.models import MarketSnapshot
+    from jobradar.util import utcnow
+    from jobradar.web.app import create_app
+
+    today = utcnow().date()
+    days = [today - timedelta(days=n) for n in (6, 3, 2, 1)]  # no snapshots 5 and 4 days ago
+    with db.session_scope() as s:
+        for i, d in enumerate(days):
+            s.add(MarketSnapshot(day=d, scope="all", metric="open_it_jobs", dimension="", value=100.0 + 50 * i))
+
+    def event(ago: int, label: str) -> str:
+        return f"  - day: {today - timedelta(days=ago)}\n    label: {label}\n    detail: why {label}\n"
+
+    (tmp_path / "config.yaml").write_text("market_events:\n" + event(30, "Before the chart") + event(5, "In a gap")
+                                          + event(2, "On a snapshot") + event(0, "Not snapshotted yet"), encoding="utf-8")
+    settings.reset_caches()
+
+    marks = market.coverage_events(days)
+    assert [(m["n"], m["day"], m["label"]) for m in marks] == [
+        (1, days[1].isoformat(), "In a gap"), (2, days[2].isoformat(), "On a snapshot")
+    ], "an event shows on the next snapshot (the count changes there); ones outside the chart are left out"
+    assert market.coverage_events([]) == []
+
+    html = TestClient(create_app()).get("/market").text
+    assert "Dashed lines mark changes in what Job Radar tracks" in html
+    gap = today - timedelta(days=5)
+    assert f'<span class="ev-day">{gap.day} {market.MONTHS[gap.month - 1]}</span>In a gap' in html, "the key"
+    assert f'<span title="why In a gap">In a gap ({gap.day} {market.MONTHS[gap.month - 1]})</span>' in html, \
+        "the table names it on the day it shows, with its own date"
+    assert '"label": "On a snapshot"' in html and "Not snapshotted yet" not in html

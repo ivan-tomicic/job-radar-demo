@@ -4,7 +4,7 @@
 <div class="page-head">
   <div>
     <h1>Companies</h1>
-    <p>Employers Job Radar knows about. <b>Active</b> ones are tracked on their own careers page or ATS; <b>candidates</b> came from a list (Joberty's directory, the court register) and wait for Claude's triage; <b>harvested</b> ones were seen on a board and not triaged yet; <b>ignored</b> ones Claude dropped (the reason is under the name).</p>
+    <p>Employers Job Radar knows about. <b>Active</b> ones are kept and have a website: Job Radar looks up their careers page or ATS, a few a day, and tracks the ones it finds (<i>Tracked via</i>). <b>Harvested</b> ones have no website on record, mostly seen only on a job board; their board posts still count. <b>Ignored</b> ones Claude dropped or whose website is dead (the reason is under the name). Companies from a list (Joberty's directory, the court register) start as <b>candidates</b> until Claude triages them; that filter shows only while some are waiting.</p>
     {% if register %}<p class="small muted">{{ icon("calendar") }} Court register: last imported {{ register.at|local("%d.%m.%Y") }}{% if register.new is not none %} ({{ "{:,}".format(register.new) }} new){% endif %}{% if register.next %}, next import automatically around {{ register.next|local("%d.%m.%Y") }}{% endif %}.{% if register.error %} <span class="ink-bad">The last try failed ({{ register.error }}); it retries every 6 hours.</span>{% endif %}</p>{% endif %}
   </div>
 </div>

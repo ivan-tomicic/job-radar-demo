@@ -54,6 +54,13 @@ backup:
   every_days: 7                       # automatic backup by the background job; 0 = off
   keep: 8
 
+# Dashed lines on the market page's "Open IT jobs" chart for changes in what Job Radar tracks: companies added in bulk
+# bring their already-open jobs at the first scrape, so the count jumps while the market hasn't moved.
+# market_events:
+#   - day: 2026-12-14
+#     label: Court register imported          # the key under the chart
+#     detail: 2,451 small IT firms, looked up a little each day   # the tooltip of that day
+
 # Per-source overrides, e.g. more LinkedIn pages or disabling a board:
 # sources:
 #   linkedin:hr:

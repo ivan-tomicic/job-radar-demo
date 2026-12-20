@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -167,6 +168,14 @@ class BackupConfig(BaseModel):
     keep: int = 8  # newest backups kept in the folder
 
 
+class MarketEvent(BaseModel):
+    """A change in what Job Radar tracks, drawn as a dashed line on the market page's "Open IT jobs" chart."""
+
+    day: date
+    label: str  # short: the key under the chart
+    detail: str = ""  # the tooltip of that day
+
+
 class AppConfig(BaseModel):
     backup: BackupConfig = Field(default_factory=BackupConfig)
     budgets: BudgetConfig = Field(default_factory=BudgetConfig)
@@ -174,6 +183,9 @@ class AppConfig(BaseModel):
     cover_letters: CoverLetterConfig = Field(default_factory=CoverLetterConfig)
     discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
     fetch: FetchConfig = Field(default_factory=FetchConfig)
+    # Sources added or retired in bulk move the open-jobs count while the market itself stays put; each one listed
+    # here is marked on that chart so the jump isn't read as hiring.
+    market_events: list[MarketEvent] = Field(default_factory=list)
     thresholds: ThresholdConfig = Field(default_factory=ThresholdConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     # Per-source overrides keyed by source key, merged into the source's config at sync time.
