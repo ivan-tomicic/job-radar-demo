@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from conftest import FakeRouter
 
 from jobradar.careers.cleaner import clean_html
-from jobradar.careers.executor import CareersAdapter, execute_recipe
+from jobradar.careers.executor import CareersAdapter, RecipeError, execute_recipe
 from jobradar.discovery.finder import find_careers
 from jobradar.sources.base import RunContext
 
@@ -53,6 +54,73 @@ def test_json_api_recipe_with_template_and_pages():
     assert listing.complete and len(ctx.router.calls) == 2
 
 
+def test_json_api_offset_pages_and_joined_fields():
+    jobs = [{"name": f"Dev {i}", "seo": {"url": f"/en/vacancy/dev-{i}_en"}, "vacancy_type": "Hybrid",
+             "city": [{"name": "Zagreb"}] if i == 0 else None, "intro": "We build things.",
+             "category": {"requirements": ["Python", "SQL"], "nice_to_have": None}} for i in range(5)]
+    recipe = {"type": "json_api", "url": "https://acme.hr/api/jobs?size=2", "items_path": "data.jobs",
+              "fields": {"title": "name", "url": "https://acme.hr{seo.url}",
+                         "location": {"join": ["city.0.name", "{vacancy_type}, Croatia"], "sep": ", "},
+                         "description": {"join": ["intro", "Requirements:\n{category.requirements}",
+                                                  "Nice to have:\n{category.nice_to_have}"]}},
+              "pagination": {"param": "from", "start": 0, "step": 2, "max_pages": 5, "total_items_path": "data.total"}}
+
+    def page(u):
+        start = int(u.rsplit("from=", 1)[1])
+        return json.dumps({"data": {"total": 5, "jobs": jobs[start:start + 2]}})
+
+    ctx = _ctx({r"from=\d+": page})
+    listing = execute_recipe(ctx, recipe)
+    assert [d.title for d in listing.drafts] == [f"Dev {i}" for i in range(5)]
+    assert listing.complete and [c.rsplit("from=", 1)[1] for c in ctx.router.calls] == ["0", "2", "4"]
+    first, second = listing.drafts[:2]
+    assert first.external_id == first.url == "https://acme.hr/en/vacancy/dev-0_en"
+    assert first.location == "Zagreb, Hybrid, Croatia" and first.city == "Zagreb" and first.remote_type == "hybrid"
+    assert second.location == "Hybrid, Croatia" and second.country == "Croatia" and second.city is None
+    assert first.description == "We build things.\n\nRequirements:\n• Python\n• SQL", "an empty part leaves no label"
+
+
+def test_html_css_load_more_post_json_cards_and_country():
+    """A WordPress "load more": POST admin-ajax with the page in the form, the cards' HTML inside a JSON answer."""
+    from urllib.parse import parse_qs
+
+    from jobradar.fetch.types import FetchResult
+
+    def card(i, where):
+        return (f'<a href="/vacancy/dev-{i}/" class="card_item"><div class="card_title">Dev {i}</div>'
+                f'<div class="location"><span>{where}</span></div><div class="type_work">Remote</div></a>')
+
+    pages = {1: [card(1, "Bulgaria, Croatia, Poland, P..."), card(2, "Argentina, Bulgaria, Colombia, P...")],
+             2: [card(3, "Croatia")], 3: []}
+
+    class PostRouter:
+        calls: list[dict] = []
+
+        def get(self, url, **kw):
+            self.calls.append({"url": url, **kw})
+            form = parse_qs(kw.get("body") or "")
+            body = json.dumps({"posts": pages[int(form["page"][0])], "total": 3})
+            return FetchResult(url=url, provider="fake", status=200, text=body)
+
+    recipe = {"type": "html_css", "list_url": "https://acme.hr/wp-admin/admin-ajax.php", "method": "POST",
+              "body": "filter%5Blocation%5D%5B%5D=croatia&action=load_jobs", "html_path": "posts",
+              "base_url": "https://acme.hr/", "item_selector": "a.card_item", "country": "Croatia",
+              "fields": {"title": {"sel": ".card_title"}, "url": {"sel": ".", "attr": "href"},
+                         "location": {"sel": ".location"}},
+              "pagination": {"param": "page", "in": "body", "start": 1, "max_pages": 5}}
+    ctx = RunContext(router=PostRouter(), source_key="careers:acme.hr", config={"company_name": "Acme"})
+    listing = execute_recipe(ctx, recipe)
+    assert [d.title for d in listing.drafts] == ["Dev 1", "Dev 2", "Dev 3"] and listing.complete
+    assert [d.url for d in listing.drafts] == [f"https://acme.hr/vacancy/dev-{i}/" for i in (1, 2, 3)]
+    assert {d.country for d in listing.drafts} == {"Croatia"}, "the list is the site's Croatia filter"
+    calls = ctx.router.calls
+    assert [c["method"] for c in calls] == ["POST"] * 3 and {c["url"] for c in calls} == {recipe["list_url"]}
+    forms = [parse_qs(c["body"]) for c in calls]
+    assert [f["page"] for f in forms] == [["1"], ["2"], ["3"]]
+    assert all(f["action"] == ["load_jobs"] and f["filter[location][]"] == ["croatia"] for f in forms)
+    assert calls[0]["headers"]["Content-Type"].startswith("application/x-www-form-urlencoded")
+
+
 def test_jsonld_recipe_follows_links_and_skips_known():
     detail = """<script type="application/ld+json">{"@type":"JobPosting","title":"Data Engineer",
       "hiringOrganization":{"name":"Acme"},"jobLocation":{"address":{"addressLocality":"Zagreb"}},"description":"Spark"}</script>"""
@@ -94,6 +162,58 @@ def test_finder_without_ats_returns_page_for_learning():
     assert res.ats is None and res.careers_url == "https://acme.hr/en/careers"
 
 
+def test_finder_takes_the_careers_page_above_the_ads_it_links():
+    """Aktiva Info's homepage linked its three ads (/careers/<slug>), never /careers: the first ad was tracked as the
+    careers page, and the other two jobs never were."""
+    from jobradar.discovery.finder import listing_parent
+
+    home = ('<a href="https://www.aktiva.hr/careers/frontend-developer">Frontend Developer</a>'
+            '<a href="https://www.aktiva.hr/careers/junior-full-stack-developer">Junior Full Stack Developer</a>')
+    careers = '<h1>Careers</h1><a href="/careers/frontend-developer">Frontend</a><a href="/careers/pm">PM</a>'
+    r = FakeRouter({r"aktiva\.hr/?$": lambda u: home, r"/careers$": lambda u: careers})
+    res = find_careers("https://www.aktiva.hr", r, use_firecrawl_map=False)
+    assert res.careers_url == "https://www.aktiva.hr/careers" and res.candidates[0] == res.careers_url
+    # no such page: the homepage links every ad (devgenii.com); one ad alone is still better than nothing
+    r = FakeRouter({r"aktiva\.hr/?$": lambda u: home, r"/careers/": lambda u: "<h1>Frontend Developer</h1>"})
+    assert find_careers("https://www.aktiva.hr", r, use_firecrawl_map=False).careers_url == "https://www.aktiva.hr"
+    one = '<a href="https://www.aktiva.hr/careers/frontend-developer">Frontend Developer</a>'
+    r = FakeRouter({r"aktiva\.hr/?$": lambda u: one, r"/careers/": lambda u: "<h1>Frontend Developer</h1>"})
+    assert find_careers("https://www.aktiva.hr", r, use_firecrawl_map=False).careers_url.endswith("/frontend-developer")
+    assert listing_parent("https://acme.hr/hr/karijere/java-developer?x=1") == "https://acme.hr/hr/karijere"
+    assert listing_parent("https://acme.hr/careers/jobs/123") == "https://acme.hr/careers/jobs"
+    assert listing_parent("https://acme.hr/job/senior-data-specialist/") == "https://acme.hr/job"
+    for url in ("https://acme.hr/en/careers", "https://acme.hr/careers/open-positions", "https://acme.hr/karijere.html",
+                "https://acme.hr/blog/careers-tips", "https://jobs.lever.co/acme/abc-123", "https://acme.hr/",
+                "https://acme.hr/karijere/trenutno-otvorena-radna-mjesta/", "https://acme.hr/de/job/list?x=1",
+                "https://acme.hr/Jobs/All", "https://acme.hr/careers/career-opportunities", "https://acme.hr/jobs/search",
+                "https://acme.hr/o-nama/karijera/zaposljavanje", "https://acme.hr/career/index.html"):
+        assert listing_parent(url) is None, url
+
+
+def test_finder_takes_a_page_only_firecrawl_found_only_when_it_says_it_hires():
+    """Soldered's homepage links no careers page; Firecrawl's map gave its product pages, and the battery's page became
+    the careers page because its footer said "Careers"."""
+
+    class MapRouter(FakeRouter):
+        def __init__(self, routes, mapped):
+            super().__init__(routes)
+            self.mapped = mapped
+
+        def map_site(self, url, **kw):
+            return [{"url": u, "title": ""} for u in self.mapped]
+
+    footer = '<footer><a href="/pages/careers">Careers</a> <a href="/blog">Blog</a></footer>'
+    battery = f"<h1>Li-Po battery 3000mAh</h1><p>Add to cart</p>{footer}"
+    r = MapRouter({r"soldered\.com/?$": lambda u: "<p>Shop</p>", r"/products/": lambda u: battery},
+                  ["https://soldered.com/products/li-po-battery", "https://soldered.com/products/inkplate"])
+    res = find_careers("https://soldered.com", r, guess_paths=False)
+    assert res.careers_url is None and "no careers page" in res.note
+    hiring = f"<h1>We're hiring</h1><p>Backend Developer: Python, Zagreb</p>{footer}"
+    r = MapRouter({r"soldered\.com/?$": lambda u: "<p>Shop</p>", r"/o-nama": lambda u: hiring},
+                  ["https://soldered.com/o-nama"])
+    assert find_careers("https://soldered.com", r, guess_paths=False).careers_url == "https://soldered.com/o-nama"
+
+
 def test_html_css_card_fields_and_a_detail_page_without_the_selector():
     cards = """<div class="job"><h3>Java Developer</h3><a href="/jobs/java">Više</a><span class="date">20/11/2026</span>
       <span class="team">Engineering</span><span class="type">Full-time</span><p class="teaser">Spring Boot services.</p></div>"""
@@ -113,6 +233,49 @@ def test_html_css_card_fields_and_a_detail_page_without_the_selector():
     out = CareersAdapter().detail(ctx, d)  # no detail selector in the recipe, no <main> on the page
     assert out.details_complete and "card processing" in out.description
     assert "About us" not in out.description and "rights reserved" not in out.description
+
+
+def test_a_job_page_that_places_the_job_abroad_takes_it_out_of_croatia():
+    """A list without places makes every job Croatian until its page says otherwise. EPAM's "Security Champion" page
+    gives addressCountry "USA"; only its location was copied, and the job stayed in Croatia."""
+    cards = '<div class="job"><h3>Security Champion</h3><a href="/vacancy/security-champion">More</a></div>'
+    page = """<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Security Champion",
+      "jobLocation":[{"@type":"Place","address":{"@type":"PostalAddress","addressCountry":"USA"}}],
+      "description":"Threat models, secure code reviews and training for delivery teams. """ + "Details. " * 30 + """"}
+      </script></head><body><main>Security Champion</main></body></html>"""
+    recipe = {"type": "html_css", "list_url": "https://acme.hr/jobs", "item_selector": ".job",
+              "fields": {"title": {"sel": "h3"}, "url": {"sel": "a", "attr": "href"}}}
+    for own_list, country in ((None, "USA"), ("Croatia", "Croatia")):
+        r = {**recipe, "country": own_list} if own_list else recipe
+        ctx = _ctx({r"/jobs$": lambda u: cards, r"/vacancy/": lambda u: page}, recipe=r)
+        d = execute_recipe(ctx, r).drafts[0]
+        assert (d.location, d.country) == (None, "Croatia")
+        out = CareersAdapter().detail(ctx, d)
+        assert out.details_complete and (out.location, out.country) == ("USA", country), \
+            "the site's own one-country list keeps its country"
+
+
+def test_the_next_read_of_a_list_without_places_keeps_the_country_a_job_page_gave(db):
+    """The list's assumption (Croatia) came back with every read and undid the page's "USA"."""
+    from sqlalchemy import select
+    from test_ingest import _make_source
+
+    from jobradar.db.models import Posting
+    from jobradar.pipeline.ingest import run_source
+
+    cards = '<div class="job"><h3>Python Developer</h3><a href="/vacancy/python-developer">More</a></div>'
+    page = """<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Python Developer",
+      "jobLocation":{"address":{"addressLocality":"Austin","addressCountry":"USA"}},
+      "description":"Django services for logistics. """ + "Details. " * 30 + """"}</script></head></html>"""
+    recipe = {"type": "html_css", "list_url": "https://acme.hr/jobs", "item_selector": ".job",
+              "fields": {"title": {"sel": "h3"}, "url": {"sel": "a", "attr": "href"}}}
+    sid = _make_source(db, key="careers:acme.hr", adapter="careers", kind="careers", recipe=recipe)
+    routes = {r"/jobs$": lambda u: cards, r"/vacancy/": lambda u: page}
+    for _ in range(2):
+        run_source(sid, router=FakeRouter(routes))
+        with db.session_scope() as s:
+            p = s.scalar(select(Posting))
+            assert (p.location, p.country) == ("Austin, USA", "USA")
 
 
 def test_detail_text_gives_up_on_pages_that_need_javascript():
@@ -163,6 +326,27 @@ def test_saving_a_recipe_for_an_already_tracked_board_retires_the_duplicate(db):
         assert (src.enabled, src.health, src.recipe) == (False, "superseded", recipe)
 
 
+def test_an_ats_board_kept_to_one_country_stays_a_careers_source(db):
+    from jobradar.careers.learn import _Session
+    from jobradar.db.models import Source
+
+    with db.session_scope() as s:
+        whole, croatian = (Source(key=f"careers:{k}.com", name=k, kind="careers", adapter="careers") for k in ("a", "b"))
+        s.add_all([whole, croatian])
+        s.flush()
+        ids = whole.id, croatian.id
+    recipes = [{"type": "ats", "ats": "recruitee", "config": {"subdomain": "a"}},
+               {"type": "ats", "ats": "recruitee", "config": {"subdomain": "b"}, "keep_country": "Croatia"}]
+    for sid, recipe in zip(ids, recipes, strict=True):
+        sess = _Session(sid, FakeRouter(), 5)
+        sess.tested[json.dumps(recipe, sort_keys=True)] = {"ok": True, "count": 3}
+        assert sess.save_recipe(recipe, "Recruitee")["saved"]
+    with db.session_scope() as s:
+        assert (s.get(Source, ids[0]).adapter, s.get(Source, ids[0]).kind) == ("recruitee", "ats"), "a whole board"
+        assert (s.get(Source, ids[1]).adapter, s.get(Source, ids[1]).kind) == ("careers", "careers"), (
+            "the recipe keeps its Croatian jobs only when it runs as a recipe")
+
+
 def test_a_slug_title_is_replaced_by_the_title_on_the_job_page():
     sitemap_card = '<div class="job"><a href="/jobs/java-developer-mz">java-developer-mz</a></div>'
     page = """<script type="application/ld+json">{"@type":"JobPosting","title":"Java Developer (m/ž)",
@@ -172,6 +356,70 @@ def test_a_slug_title_is_replaced_by_the_title_on_the_job_page():
     ctx = _ctx({r"/jobs$": lambda u: sitemap_card, r"/jobs/java": lambda u: page}, recipe=recipe)
     d = CareersAdapter().detail(ctx, execute_recipe(ctx, recipe).drafts[0])
     assert (d.title, d.description) == ("Java Developer (m/ž)", "Spring Boot, Kafka")
+
+
+def test_keep_country_reads_only_one_countrys_jobs_from_a_worldwide_ats_board():
+    def offer(i, title, location):
+        return {"id": i, "title": title, "slug": f"job-{i}", "location": location, "description": "<p>Lotteries.</p>",
+                "careers_url": f"https://bi.recruitee.com/o/job-{i}"}
+
+    offers = {"offers": [offer(1, "Online Gaming Product Specialist", "Zagreb, Croatia"),
+                         offer(2, "Contracting Expert", "Athens, Greece"),
+                         offer(3, "BI Developer", "Little Rock, Arkansas, United States"),
+                         offer(4, "QA Engineer", "Bulgaria, Croatia, Poland"),
+                         offer(5, "Field Service Technician", "Berlin, Colebrook, Keene")]}
+    recipe = {"type": "ats", "ats": "recruitee", "config": {"subdomain": "bi"}, "keep_country": "Croatia"}
+    ctx = _ctx({r"bi\.recruitee\.com/api/offers": lambda u: json.dumps(offers)}, recipe=recipe)
+    listing = execute_recipe(ctx, recipe)
+    assert [d.title for d in listing.drafts] == ["Online Gaming Product Specialist", "QA Engineer"]
+    assert {d.country for d in listing.drafts} == {"Croatia"} and listing.complete
+
+
+def test_keep_country_drops_a_location_less_job_whose_title_names_another_country():
+    # Shiji's Zoho board: a remote job has no city or country, so it was kept as Croatian, "(Indonesia)" and all
+    items = {"data": [{"id": 1, "t": "Business Development Representative (Indonesia)", "loc": None},
+                      {"id": 2, "t": "Java Developer", "loc": None},
+                      {"id": 3, "t": "Remote Engineer (EU)", "loc": None},
+                      {"id": 4, "t": "Support Engineer", "loc": "Zagreb"}]}
+    recipe = {"type": "json_api", "url": "https://shiji.example/api/jobs", "items_path": "data",
+              "fields": {"id": "id", "title": "t", "url": "https://shiji.example/jobs/{id}", "location": "loc"},
+              "keep_country": "Croatia"}
+    ctx = _ctx({r"shiji\.example/api/jobs": lambda u: json.dumps(items)}, recipe=recipe)
+    drafts = execute_recipe(ctx, recipe).drafts
+    assert [d.title for d in drafts] == ["Java Developer", "Remote Engineer (EU)", "Support Engineer"]
+
+
+def test_an_eightfold_search_with_a_list_of_places_and_a_unix_timestamp():
+    # Ericsson's board (Eightfold PCSX): every job lists several cities, and the date is seconds since 1970
+    found = {"data": {"count": 2, "positions": [
+        {"id": 7, "name": "UDM Support Solution Architect", "positionUrl": "/careers/job/7", "postedTs": 1797847666,
+         "standardizedLocations": ["Zagreb, HR", "Warsaw, Masovian Voivodeship, PL"]},
+        {"id": 8, "name": "Network Engineer", "positionUrl": "/careers/job/8", "postedTs": 1797847666000,
+         "standardizedLocations": ["Warsaw, Masovian Voivodeship, PL", "Budapest, HU"]}]}}
+    recipe = {"type": "json_api", "url": "https://jobs.eric.example/api/pcsx/search?location=Croatia",
+              "items_path": "data.positions", "keep_country": "Croatia",
+              "fields": {"id": "id", "title": "name", "url": "https://jobs.eric.example{positionUrl}",
+                         "location": "standardizedLocations", "posted_at": "postedTs"}}
+    ctx = _ctx({r"eric\.example/api": lambda u: json.dumps(found)}, recipe=recipe)
+    [d] = execute_recipe(ctx, recipe).drafts
+    assert (d.title, d.location, d.city) == ("UDM Support Solution Architect",
+                                             "Zagreb, HR; Warsaw, Masovian Voivodeship, PL", "Zagreb")
+    assert d.posted_at is not None and d.posted_at.year == 2026 and d.url == "https://jobs.eric.example/careers/job/7"
+
+
+def test_a_json_ld_stub_gives_way_to_the_description_on_the_page():
+    card = '<a class="card" href="/vacancies/java-developer/">Java Developer</a>'
+    body = "We build fleet software in Kotlin and Java. " * 8
+    page = f"""<script type="application/ld+json">{{"@type":"JobPosting","title":"Java Developer",
+      "description":"What it’s like to work at Intellias"}}</script>
+      <main><div class="right fdc flex"><h2>Responsibilities</h2><p>{body}</p></div></main>"""
+    recipe = {"type": "html_css", "list_url": "https://career.ias.com/vacancies", "item_selector": "a.card",
+              "fields": {"title": {"sel": "."}, "url": {"sel": ".", "attr": "href"}},
+              "detail": {"description_selector": ".right.fdc.flex"}}
+    ctx = _ctx({r"/vacancies$": lambda u: card, r"/vacancies/java": lambda u: page}, recipe=recipe)
+    d = CareersAdapter().detail(ctx, execute_recipe(ctx, recipe).drafts[0])
+    assert d.description.startswith("Responsibilities") and "fleet software" in d.description
+    assert d.details_complete
 
 
 def test_a_slug_title_falls_back_to_the_pages_heading():
@@ -255,6 +503,50 @@ def test_an_ats_board_replaces_the_starter_recipe_not_a_learned_one(db):
         assert s.get(Source, learned_id).enabled  # an agent's recipe stays
 
 
+def test_discovery_leaves_a_source_switched_off_on_purpose_off_but_adds_a_new_board(db):
+    from jobradar.ats.detect import AtsRef
+    from jobradar.db.models import Company, Source
+    from jobradar.discovery.finder import FinderResult, apply_finder_result
+
+    with db.session_scope() as s:
+        c = Company(name="Daxima", norm_name="daxima", status="active", website="https://www.daxima.com")
+        s.add(c)
+        s.flush()
+        off = Source(key="careers:daxima.com", name="Daxima (careers page)", kind="careers", adapter="careers",
+                     company_id=c.id, recipe_version=0, enabled=False, health="disabled",
+                     recipe={"type": "llm_extract", "url": "https://daxima.com/careers/", "auto": True})
+        s.add(off)
+        s.flush()
+        cid, off_id = c.id, off.id
+    page = FinderResult(careers_url="https://daxima.com/careers/")
+    assert apply_finder_result(cid, page) == "left switched off: careers:daxima.com (disabled)"
+    with db.session_scope() as s:
+        assert (s.get(Source, off_id).enabled, s.get(Source, off_id).health) == (False, "disabled")
+    # a job board the company starts using is still picked up
+    board = FinderResult(ats=AtsRef("greenhouse", {"token": "daxima"}), careers_url="https://daxima.com/careers/")
+    assert apply_finder_result(cid, board) == "ats:greenhouse"
+
+
+def test_a_foreign_companys_page_keeps_only_jobs_it_places_in_croatia(monkeypatch):
+    from types import SimpleNamespace
+
+    from jobradar.agent import runner
+
+    jobs = [{"title": ".NET developer", "url": None, "location": "Beograd", "description": "C#"},
+            {"title": "Junior analyst", "url": None, "location": None, "description": "SQL"},
+            {"title": "Java developer", "url": None, "location": "Zagreb", "description": "Spring"}]
+    monkeypatch.setattr(runner, "run_claude", lambda *a, **k: SimpleNamespace(
+        data={"jobs": jobs, "no_openings_statement": False}))
+    recipe = {"type": "llm_extract", "url": "https://petrol.example/karijera", "keep_country": "Croatia",
+              "assume_croatia": False, "allow_empty": True}
+    ctx = _ctx({r"petrol\.example": lambda u: "<main>Karijera</main>"}, recipe=recipe)
+    drafts = execute_recipe(ctx, recipe).drafts
+    assert [(d.title, d.country) for d in drafts] == [("Java developer", "Croatia")]
+    # without the flag, the job that names no place is taken for a Croatian one
+    del recipe["assume_croatia"]
+    assert [d.title for d in execute_recipe(ctx, recipe).drafts] == ["Junior analyst", "Java developer"]
+
+
 def test_a_site_that_repeats_its_last_page_gives_a_complete_listing():
     """Past their last page some boards serve it again (Asseco's peopleforce board): stop there, and the listing is
     complete, so jobs that disappear get closed."""
@@ -284,3 +576,100 @@ def test_a_detail_selector_that_catches_only_a_heading_reads_the_page_instead():
     assert "Kotlin" in detail_text(page, "h2.intro"), "35 characters of heading are no description"
     tiny = "<html><body><div class='ad'>Tražimo Java developera, javite se.</div></body></html>"
     assert detail_text(tiny, ".ad") == "Tražimo Java developera, javite se.", "a tiny ad on a tiny page is kept"
+
+
+def test_llm_extract_reads_long_pages_and_a_cut_one_closes_nothing(monkeypatch):
+    """Haiku read 12,000 characters of a careers page, and the listing still counted as complete: on 12 of 303 pages
+    (up to 54,000 characters) a job further down could go unseen, or be closed while still listed."""
+    prompts = []
+
+    class Res:
+        def __init__(self, data):
+            self.data = data
+
+    def fake_claude(prompt, **kw):
+        prompts.append(prompt)
+        return Res({"jobs": [{"title": "Java Developer", "url": "/karijere/java"}], "no_openings_statement": False})
+
+    monkeypatch.setattr("jobradar.agent.runner.run_claude", fake_claude)
+    para = "<p>We value people who care about their craft and each other.</p>"  # 61 characters of text
+    long_page = f"<main>{para * 400}<h3>Senior Kotlin Developer</h3></main>"  # ~25,000 characters
+    huge_page = f"<main>{para * 1200}</main>"  # ~74,000 characters
+    router = FakeRouter({r"long\.hr": lambda u: long_page, r"huge\.hr": lambda u: huge_page})
+    out = execute_recipe(_ctx(router.routes), {"type": "llm_extract", "url": "https://long.hr/karijere"})
+    assert "Senior Kotlin Developer" in prompts[-1] and out.complete and not out.notes
+    out = execute_recipe(_ctx(router.routes), {"type": "llm_extract", "url": "https://huge.hr/karijere"})
+    assert [d.title for d in out.drafts] == ["Java Developer"]
+    assert not out.complete and "cut at 60,000 of" in out.notes[0], "jobs past the cut aren't missing"
+
+
+def test_an_empty_page_the_agent_confirmed_is_a_listing_of_no_jobs():
+    """"allow_empty" is the agent's answer to a company with no openings, and save_recipe asks for it; until
+    2026-12-25 an html_css recipe raised on the empty page even so, so the recipe failed its own test."""
+    recipe = {"type": "html_css", "list_url": "https://acme.hr/karijere", "item_selector": ".job-card",
+              "fields": {"title": {"sel": "h3"}, "url": {"sel": "a", "attr": "href"}}}
+    ctx = _ctx({r"acme\.hr": lambda u: "<html><body><p>Trenutno nema otvorenih pozicija.</p></body></html>"})
+    with pytest.raises(RecipeError):
+        execute_recipe(ctx, recipe)
+    listing = execute_recipe(ctx, {**recipe, "allow_empty": True})
+    assert listing.drafts == [] and listing.complete
+
+
+def test_a_missing_page_past_the_first_ends_the_list():
+    """Past their last page some sites and APIs answer 404: the list ended on the page before, and until 2026-12-25
+    the run failed instead. A missing first page is still a broken recipe."""
+    recipe = {"type": "html_css", "list_url": "https://acme.hr/jobs", "item_selector": ".job",
+              "fields": {"title": {"sel": "a"}, "url": {"sel": "a", "attr": "href"}},
+              "pagination": {"param": "page", "start": 1, "max_pages": 10}}
+    ctx = _ctx({r"acme\.hr/jobs$": lambda u: '<div class="job"><a href="/jobs/1">Java Developer</a></div>'})
+    listing = execute_recipe(ctx, recipe)
+    assert [d.title for d in listing.drafts] == ["Java Developer"] and listing.complete
+    with pytest.raises(RecipeError):
+        execute_recipe(_ctx({}), recipe)
+
+    api = {"type": "json_api", "url": "https://api.acme.hr/jobs", "items_path": "data",
+           "fields": {"id": "id", "title": "name"}, "pagination": {"param": "page", "start": 1, "max_pages": 10}}
+    ctx = _ctx({r"jobs\?page=1$": lambda u: json.dumps({"data": [{"id": 1, "name": "Java Dev"}]})})
+    listing = execute_recipe(ctx, api)
+    assert [d.external_id for d in listing.drafts] == ["1"] and listing.complete and len(ctx.router.calls) == 2
+    with pytest.raises(RecipeError):
+        execute_recipe(_ctx({}), api)
+
+
+def test_a_typo_in_a_link_costs_that_link_only():
+    """A link like "http://www.acme.hr]" (typos like it are on real pages) made urljoin raise, failing the run."""
+    recipe = {"type": "html_css", "list_url": "https://acme.hr/karijere", "item_selector": ".job-card",
+              "fields": {"title": {"sel": "h3"}, "url": {"sel": "a", "attr": "href"}},
+              "pagination": {"next_selector": "a.next", "max_pages": 3}}
+    page = ('<div class="job-card"><h3>Java Developer</h3><a href="/karijere/java">Više</a></div>'
+            '<div class="job-card"><h3>QA Engineer</h3><a href="http://www.acme.hr]/qa">Više</a></div>'
+            '<a class="next" href="http://acme.hr]/karijere?page=2">Next</a>')
+    listing = execute_recipe(_ctx({r"acme\.hr/karijere$": lambda u: page}), recipe)
+    assert [d.title for d in listing.drafts] == ["Java Developer", "QA Engineer"]
+    assert listing.drafts[0].url == "https://acme.hr/karijere/java"
+    assert not listing.complete, "the next page couldn't be read: the jobs it lists aren't missing"
+
+
+def test_a_repair_that_waits_for_claude_keeps_the_source_running(db, monkeypatch):
+    """A session put off (a usage window, Claude down) left the source "needs_learning", which is never read: a
+    degraded source whose recipe still worked stopped being scraped while it waited."""
+    from datetime import timedelta
+
+    from test_ingest import _make_source
+
+    from jobradar.agent.runner import ClaudeUnavailable
+    from jobradar.careers import learn
+    from jobradar.db.models import Source
+    from jobradar.util import utcnow
+
+    recipe = {"type": "html_css", "list_url": "https://acme.hr/karijere", "item_selector": ".job"}
+    sid = _make_source(db, key="careers:acme.hr", adapter="careers", kind="careers", recipe=recipe, health="degraded")
+
+    def down(*a, **kw):
+        raise ClaudeUnavailable("Claude unavailable (learn): Failed to authenticate", utcnow() + timedelta(minutes=30))
+
+    monkeypatch.setattr(learn, "run_claude", down)
+    with pytest.raises(ClaudeUnavailable):
+        learn.learn_source(sid, router=FakeRouter(), repair=True)
+    with db.session_scope() as s:
+        assert s.get(Source, sid).health == "degraded"

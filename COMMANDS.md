@@ -171,6 +171,8 @@ uv run jobradar companies --status harvested
 
 **Back up the database now.** The background job already does this weekly (newest 8 kept, in `data/backups`
 unless `backup.dir` in `config.yaml` points elsewhere). Run it by hand before risky changes. Safe while the app runs.
+The folder also holds a copy of `.env` (the keys aren't in the database), refreshed within a tick of any change: on a
+new machine, copy it back into the project folder.
 
 ```sh
 uv run jobradar backup

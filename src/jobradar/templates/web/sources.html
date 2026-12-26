@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_macros.html" import icon, health %}
+{% extends "base.html" %}{% from "_macros.html" import icon, health %}{% from "_charts.html" import chart_card, view_toggle, data_table %}
 {% block title %}Sources · Job Radar{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -7,6 +7,31 @@
     <p>Every board, ATS and careers page Job Radar polls. Careers pages are scraped with recipes the recipe agent learned; its notes are its memory for the next repair.</p>
   </div>
 </div>
+
+{% set cov = charts.coverage %}
+<div class="grid2">
+  <section class="card chart-card" id="card-coverage">
+    <div class="card-head">
+      <div class="grow"><h2>How much of the hiring Job Radar watches</h2>{% if cov.sub %}<p class="chart-sub">{{ cov.sub }}</p>{% endif %}</div>
+      {{ view_toggle() }}
+    </div>
+    {% if cov.data.rows %}
+    <div class="chart-legend">{% for name, color in cov.legend %}<span><i style="background:var(--{{ color }})"></i>{{ name }}</span>{% endfor %}</div>
+    <div class="chart short"><canvas id="coverage" role="img" aria-label="Employers hiring and open IT jobs, by whether Job Radar watches the employer's own site"></canvas></div>
+    {{ data_table("", cov.table) }}
+    {% if cov.unwatched %}
+    <h3 class="list-title">The biggest employers seen only on job boards</h3>
+    <ul class="unwatched">
+      {% for u in cov.unwatched %}<li><span class="n" title="open IT jobs">{{ u.jobs }}</span><a href="/companies?q={{ u.name|urlencode }}">{{ u.name }}</a><span class="why">{{ u.why }}</span></li>{% endfor %}
+    </ul>
+    {% endif %}
+    {% else %}<div class="empty" style="padding:40px 0">{{ icon("bar") }}<b>No open IT jobs yet</b>Coverage shows once sources have run.</div>{% endif %}
+  </section>
+  {{ chart_card("lag", "How soon new ads reach you", charts.lag.data, "Channel", "mid", sub=charts.lag.sub, table=charts.lag.table,
+                empty=("Not enough dated ads yet", "Ads that state when they were posted, found in the last 30 days, show here.")) }}
+</div>
+
+<h2 class="section-title">{{ icon("rss") }}All sources</h2>
 
 <div class="stats" data-facet="group" data-for="#sources" data-toggle>
   <button type="button" class="stat" data-value="ok" aria-pressed="false"><div class="stat-label"><span class="dot h-ok"></span>Healthy</div><div class="stat-value">{{ groups.ok or 0 }}</div></button>
@@ -66,4 +91,20 @@
   </tbody>
 </table>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="/static/charts.js?v={{ asset_v }}"></script>
+<script>
+JRCharts.draw(C => {
+  const D = {{ charts_json|safe }};
+  const hours = h => h >= 48 ? `${(h / 24).toFixed(1)} days` : h < 10 ? `${h.toFixed(1)} h` : `${Math.round(h)} h`;
+  C.stackedBarChart("coverage", D.coverage, D.coverage.units, { percent: true });
+  C.barChart("lag", D.lag, { format: hours, label: i => {
+    const [, median, n, inDay] = D.lag[i.dataIndex];
+    return [`Median ${hours(median)} after posting`, `${Math.round(100 * inDay / n)}% within a day, of ${C.fmt(n)} ads`];
+  } });
+});
+</script>
 {% endblock %}

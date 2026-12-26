@@ -63,6 +63,8 @@ def promote_harvested(*, use_claude: bool = True, limit: int = 60) -> dict:
                 sites[cid] = r.get("website") if r.get("is_tech_employer") else ""
         except ClaudeDeferred as e:
             log.info("discovery: website guessing deferred (%s)", e)
+        except Exception as e:  # noqa: BLE001 - no guesses this month: these companies wait for the next one
+            log.warning("discovery: website guessing failed (%s)", e)
     with session_scope() as s:
         for cid, _name, website, _score in rows:
             c = s.get(Company, cid)

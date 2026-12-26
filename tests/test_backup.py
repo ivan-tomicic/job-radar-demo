@@ -30,6 +30,22 @@ def test_backup_keeps_newest_and_runs_weekly(db, tmp_path):
     assert list(backup.backup_dir().glob("jobradar-*.db.gz"))
 
 
+def test_env_is_kept_in_the_backup_folder(db, tmp_path, monkeypatch):
+    dest = tmp_path / "b"
+    assert backup.save_env(dest) is None, "no .env, nothing to copy"
+    secrets = tmp_path / "secrets.env"
+    secrets.write_text("FIRECRAWL_API_KEY=one\n", encoding="utf-8")
+    monkeypatch.setenv("JOBRADAR_ENV_FILE", str(secrets))
+    backup.backup_db(dest)
+    assert (dest / ".env").read_text(encoding="utf-8") == "FIRECRAWL_API_KEY=one\n", "every backup copies it"
+    assert backup.save_env(dest) is None, "unchanged: not written again"
+    secrets.write_text("FIRECRAWL_API_KEY=two\n", encoding="utf-8")
+    assert backup.save_env(dest) == dest / ".env"
+    assert (dest / ".env").read_text(encoding="utf-8") == "FIRECRAWL_API_KEY=two\n"
+    backup.backup_db(dest, keep=1)
+    assert (dest / ".env").exists(), "pruning old backups leaves it alone"
+
+
 def test_restore_on_a_new_machine_creates_the_database(db, tmp_path, monkeypatch):
     from jobradar import settings
 

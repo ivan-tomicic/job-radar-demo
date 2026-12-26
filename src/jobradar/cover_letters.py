@@ -31,7 +31,7 @@ from jobradar.agent.runner import ClaudeDeferred, run_claude
 from jobradar.db.models import CoverLetter, JobCluster, LLMTask
 from jobradar.db.session import session_scope
 from jobradar.pipeline.ingest import enqueue
-from jobradar.pipeline.llm_queue import _finish, _pick, job_payload
+from jobradar.pipeline.llm_queue import COVER_LETTER_DESC_CHARS, _finish, _pick, job_payload
 from jobradar.settings import Profile, config, load_profile
 from jobradar.util import utcnow
 
@@ -335,7 +335,7 @@ class Written:
 
 
 def _job_for_prompt(s: Session, cluster: JobCluster) -> dict:
-    job = job_payload(s, cluster, desc_limit=8000)
+    job = job_payload(s, cluster, desc_limit=COVER_LETTER_DESC_CHARS)
     for k in ("key", "salary", "listed_on", "posted"):  # not for a cover letter
         job.pop(k, None)
     return job

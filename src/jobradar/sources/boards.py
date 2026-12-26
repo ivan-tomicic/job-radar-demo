@@ -1,12 +1,14 @@
-"""Croatian job boards: LinkedIn (guest API), MojPosao, Posao.hr, Joberty, itjobscroatia.com, and Workable's
-job search (every company hiring through Workable).
+"""Croatian job boards: LinkedIn (guest API), MojPosao, Posao.hr, Joberty, itjobscroatia.com, Workable's
+job search (every company hiring through Workable), and cybersecurityjobsite.com's Croatia page.
 
-The first four were verified on 2026-11-12, Workable's search on 2026-11-29; fixtures live in tests/fixtures/<board>/.
+The first four were verified on 2026-11-12, Workable's search on 2026-11-29, cybersecurityjobsite on 2026-12-20;
+fixtures live in tests/fixtures/<board>/.
 """
 
 from __future__ import annotations
 
 import html as htmllib
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -15,6 +17,7 @@ from urllib.parse import urlencode, urljoin
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 from selectolax.lexbor import LexborNode as Node
 
+from jobradar.careers.jsonld import job_postings
 from jobradar.fetch.types import FetchError
 from jobradar.geo import detect_city, detect_country, detect_remote, parse_location
 from jobradar.sources.base import Listing, PostingDraft, RunContext, SourceAdapter, register
@@ -180,6 +183,32 @@ class LinkedInAdapter(SourceAdapter):
         draft.raw.update({"criteria": crit, "applicants": d["applicants"], "posted_ago": d["posted_ago"]})
         draft.details_complete = bool(d["description"])
         return draft
+
+    # The searches only see jobs posted in the last day, so the pipeline asks the job's own page instead.
+    rechecks_open = True
+
+    def still_open(self, ctx: RunContext, draft: PostingDraft) -> bool | None:
+        """A filled job's guest page says "No longer accepting applications"; a removed one is gone (404/410)."""
+        try:
+            res = ctx.fetch(LI_DETAIL.format(id=draft.external_id), cache_ttl_minutes=60)
+        except FetchError as e:
+            if e.status in (404, 410):
+                return False
+            raise
+        if res.status in (404, 410):
+            return False
+        if res.status >= 400 or not res.text:
+            return None
+        return linkedin_job_open(res.text)
+
+
+def linkedin_job_open(text: str) -> bool | None:
+    """Whether a LinkedIn guest job page takes applications; None when it isn't a job page (a login wall)."""
+    tree = HTMLParser(text)
+    if tree.css_first(".closed-job__flavor--closed, .closed-job") is not None or \
+            "No longer accepting applications" in text:
+        return False
+    return True if tree.css_first(".top-card-layout__title") is not None else None
 
 
 # ====================================================================== MojPosao
@@ -733,5 +762,151 @@ class ItJobsCroatiaAdapter(SourceAdapter):
             draft.salary_min, draft.salary_max, draft.salary_currency, draft.salary_period = d["salary_min"], d["salary_max"], "EUR", "month"
         if d["posted_at"]:
             draft.posted_at = d["posted_at"]  # old ones (some are from 2021) become evergreen: never emailed
+        draft.details_complete = bool(d["description"])
+        return draft
+
+
+# ====================================================================== cybersecurityjobsite.com (a Madgex board)
+
+CSJ_BASE = "https://www.cybersecurityjobsite.com"
+_CSJ_ID = re.compile(r"/job/(\d+)/")
+_CSJ_FOUND = re.compile(r"Found\s+[\d,]+\s+jobs?", re.I)  # the results header, there even when nothing matches
+_CSJ_AGE = re.compile(r"(\d+)\s+(minute|hour|day|week|month|year)s?\s+ago", re.I)
+_CSJ_DAYS = {"minute": 0, "hour": 0, "day": 1, "week": 7, "month": 30, "year": 365}
+_CSJ_MONEY = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(k\b)?", re.I)
+_CSJ_CURRENCIES = (("EUR", "EUR"), ("€", "EUR"), ("GBP", "GBP"), ("£", "GBP"), ("USD", "USD"), ("$", "USD"))
+_CSJ_PERIODS = (("month", "month"), ("annum", "year"), ("year", "year"), ("annual", "year"), ("week", "week"),
+                ("day", "day"), ("hour", "hour"))
+# The page's analytics data: JSON naming the job (JobId) and, for an ad copied from elsewhere, its original page
+_CSJ_LAYER = re.compile(r"var\s+ClientGoogleTagManagerDataLayer\s*=\s*(\[.*?\])\s*;?\s*</script>", re.S)
+
+
+def _csj_posted(age: str | None) -> datetime | None:
+    """'39 days ago' / 'Today' → the day it was posted (give or take one: the list only shows how old a job is)."""
+    t = (age or "").strip().lower()
+    today = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    if t == "today":
+        return today
+    if t == "yesterday":
+        return today - timedelta(days=1)
+    m = _CSJ_AGE.search(t)
+    return today - timedelta(days=int(m.group(1)) * _CSJ_DAYS[m.group(2).lower()]) if m else None
+
+
+def _csj_salary(text: str | None) -> tuple[float | None, float | None, str | None, str | None]:
+    """'EUR 2,123.00 per month' → (2123.0, None, 'EUR', 'month'); 'Competitive' → nothing."""
+    t = text or ""
+    nums = [float(n.replace(",", "")) * (1000 if k else 1) for n, k in _CSJ_MONEY.findall(t)]
+    if not nums:
+        return None, None, None, None
+    currency = next((code for mark, code in _CSJ_CURRENCIES if mark in t), None)
+    period = next((p for word, p in _CSJ_PERIODS if word in t.lower()), None)
+    return nums[0], (nums[1] if len(nums) > 1 else None), currency, period
+
+
+def parse_cybersecurityjobsite_listing(text: str) -> tuple[list[PostingDraft], str | None]:
+    """One page of a Madgex job search: its jobs, and the next page's URL (None on the last page)."""
+    tree = HTMLParser(text)
+    drafts: list[PostingDraft] = []
+    for li in tree.css("li.lister__item"):
+        a = li.css_first(".lister__header a")
+        href = (a.attributes.get("href") or "").strip() if a is not None else ""
+        m = _CSJ_ID.search(href)
+        title = _txt(a)
+        if not m or not title:
+            continue  # the ad slot between the jobs
+        loc = _txt(li.css_first(".lister__meta-item--location"))
+        salary = _txt(li.css_first(".lister__meta-item--salary"))
+        lo, hi, currency, period = _csj_salary(salary)
+        drafts.append(PostingDraft(
+            external_id=m.group(1), url=urljoin(CSJ_BASE, href), title=title,
+            company_name=_txt(li.css_first(".lister__meta-item--recruiter")) or None,
+            location=loc or None, city=detect_city(loc), country=detect_country(loc),
+            remote_type=detect_remote(title, loc), salary_min=lo, salary_max=hi,
+            salary_currency=currency if lo else None, salary_period=period if lo else None,
+            salary_text=salary if lo else None,  # "Competitive" says nothing
+            description=_txt(li.css_first(".lister__description")) or None,  # the first ~150 characters
+            posted_at=_csj_posted(_txt(li.css_first(".job-actions__action.pipe"))),
+            # "backfill": copied from another site (the employer's own, usually), not posted here by the employer
+            raw={"backfill": True} if "lister__item--is-backfill" in (li.attributes.get("class") or "") else {},
+        ))
+    nxt = tree.css_first(".paginator a[rel=next]")
+    nxt_href = (nxt.attributes.get("href") or "").strip() if nxt is not None else ""
+    return drafts, (urljoin(CSJ_BASE, nxt_href) if nxt_href else None)
+
+
+def parse_cybersecurityjobsite_detail(text: str) -> dict:
+    """A job's page: its schema.org JobPosting (full text, dates), the facts list beside it, and the analytics data,
+    whose ApplicationURL is where "Apply" leads: for a copied ad, the original on the employer's site or ATS."""
+    jp = next(iter(job_postings(text)), {})
+    facts: dict[str, str] = {}
+    for dl in HTMLParser(text).css("dl"):
+        for dt, dd in zip(dl.css("dt"), dl.css("dd")):
+            if _txt(dt):
+                facts[_txt(dt)] = _txt(dd)
+    layer: dict = {}
+    m = _CSJ_LAYER.search(text)
+    if m:
+        try:
+            data = json.loads(m.group(1), strict=False)
+            layer = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
+        except json.JSONDecodeError:
+            layer = {}
+    org = jp.get("hiringOrganization")
+    return {
+        "description": html_to_text(htmllib.unescape(jp.get("description") or "")),
+        "posted_at": parse_dt(str(jp.get("datePosted") or "")),
+        "expires_at": parse_dt(str(jp.get("validThrough") or "")),
+        "company": org.get("name") if isinstance(org, dict) else None,
+        "remote": str(jp.get("jobLocationType") or "").upper() == "TELECOMMUTE",
+        "job_id": str(layer.get("JobId") or "") or None,
+        "apply_url": (layer.get("ApplicationURL") or "").strip() or None,
+        "employment_type": facts.get("Job Type") or layer.get("Job Type") or None,
+        "role": facts.get("Job Role") or None,
+    }
+
+
+@register
+class CyberSecurityJobsiteAdapter(SourceAdapter):
+    """cybersecurityjobsite.com, a UK board for security jobs (Madgex): its country page (config `path`), 20 jobs a
+    page. Nearly every Croatian job there is a copy of an ad posted elsewhere, so most join jobs already known."""
+
+    name = "cybersecurityjobsite"
+    has_details = True
+
+    def listing(self, ctx: RunContext) -> Listing:
+        """Every page, each run: the Croatia list is two pages, so each run is a complete listing."""
+        url = urljoin(CSJ_BASE, ctx.config.get("path", "/jobs/croatia/"))
+        max_pages = int(ctx.config.get("max_pages", 5))
+        found: dict[str, PostingDraft] = {}
+        for _ in range(max_pages):
+            res = ctx.fetch(url, cache_ttl_minutes=30)
+            if res.status >= 400:
+                raise ParseError(f"cybersecurityjobsite {url} returned {res.status}")
+            drafts, nxt = parse_cybersecurityjobsite_listing(res.text)
+            if not drafts and not _CSJ_FOUND.search(res.text):
+                raise ParseError(f"cybersecurityjobsite {url}: no jobs and no 'Found N jobs' header")
+            fresh = [d for d in drafts if d.external_id not in found]
+            found.update((d.external_id, d) for d in fresh)
+            if nxt is None or not fresh:
+                return Listing(list(found.values()), complete=True)
+            url = nxt
+        return Listing(list(found.values()), complete=False)  # more pages than max_pages
+
+    def detail(self, ctx: RunContext, draft: PostingDraft) -> PostingDraft:
+        res = ctx.fetch(draft.url, cache_ttl_minutes=24 * 60)
+        if not res.ok:
+            return draft
+        d = parse_cybersecurityjobsite_detail(res.text)
+        draft.description = d["description"] or draft.description
+        draft.posted_at = d["posted_at"] or draft.posted_at
+        draft.expires_at = d["expires_at"] or draft.expires_at
+        draft.employment_type = d["employment_type"] or draft.employment_type
+        if d["remote"]:
+            draft.remote_type = "remote"
+        if d["apply_url"] and d["job_id"] == draft.external_id:  # dedup joins it to the original ad by this link
+            draft.apply_url = d["apply_url"]
+        if d["role"]:
+            draft.tags = list(dict.fromkeys([*draft.tags, d["role"]]))
         draft.details_complete = bool(d["description"])
         return draft

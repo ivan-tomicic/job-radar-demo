@@ -18,14 +18,19 @@ user's CV by Claude. Python 3.13 + uv, SQLAlchemy/Alembic (SQLite default), Fast
 - Provider budgets are real money. Check `uv run jobradar usage` before bulk operations.
 
 ## Map
-- `sources/boards.py` LinkedIn guest API, MojPosao (Nuxt payload via `sources/nuxt.py`), Posao.hr (RSS + HTML), Joberty API
+- `sources/boards.py` LinkedIn guest API, MojPosao (Nuxt payload via `sources/nuxt.py`), Posao.hr (RSS + HTML), Joberty API,
+  itjobscroatia, Workable's job search, cybersecurityjobsite (a Madgex board of copied ads, deduped by their original-ad link)
 - `sources/remote.py` remote-EU boards · `ats/` ATS detection + adapters · `careers/` recipe executor, cleaner, recipe agent
-- `pipeline/` ingest (diff: baseline/new/closed/repost), dedup (clusters), prefilter, llm_queue (Haiku triage → Opus rating), notify
+- `pipeline/` ingest (diff: baseline/new/closed/repost), dedup (clusters), prefilter, llm_queue (Haiku triage → Opus rating), notify.
+  Triage also names the job's role (`ROLES` in `agent/prompts.py`); jobs triaged before that get one from
+  `jobradar dev label-roles`
 - `cover_letters.py` Opus cover letters for jobs ≥ 8 (email + PDF versions), fact-checked against the CV; examples in `cover_letter_examples/`
 - `discovery/` seed list, careers finder, monthly discovery, Joberty directory + court register imports
-  (`joberty.py`, `sudreg.py`, the register re-imported by the tick every 3 weeks) triaged by Haiku and looked up a little each tick (`triage.py`) · `market.py` nightly snapshots + the Market page's charts (`dashboard()`) · `scheduler.py` the tick
+  (`joberty.py`, `sudreg.py`, the register re-imported by the tick every 3 weeks) triaged by Haiku and looked up a little each tick (`triage.py`) · `market.py` nightly snapshots + the Market page's charts (`dashboard()`) · `ops.py` the
+  Usage and Sources pages' charts (live queries) · `scheduler.py` the tick
 - `web/` dashboard (Jinja + HTMX; design tokens and light/dark themes in `web/static/app.css`, templates in
-  `templates/web/`; dropdowns use the `select` macro in `_macros.html`, not a native `<select>`) · `mcp_server.py`
+  `templates/web/`; dropdowns use the `select` macro in `_macros.html`, not a native `<select>`; charts are Chart.js
+  through `web/static/charts.js` (`JRCharts`), in cards from `_charts.html`, each with a table view) · `mcp_server.py`
   tools for interactive sessions (see `.mcp.json`)
 
 ## Commands

@@ -15,6 +15,8 @@ from jobradar.settings import config, load_profile
 from jobradar.util import utcnow
 
 # LinkedIn keyword search supports boolean OR (verified 2026-11-12); three broad queries cover Croatian dev roles.
+# It matches the keywords anywhere in the ad: searches for QA/ops, data/security and SAP/product roles found 2 more IT
+# ads in 195 (2026-12-23). For a guest the job-function filter (f_F) does nothing, and no keywords stops at 80 ads.
 LINKEDIN_HR_QUERIES = [
     {"name": "dev", "keywords": 'developer OR programer OR programmer OR "software engineer" OR "software developer"'},
     {"name": "roles", "keywords": 'backend OR frontend OR "full stack" OR fullstack OR "full-stack" OR devops OR "data engineer"'},
@@ -36,7 +38,9 @@ BUILTIN_SOURCES: list[dict] = [
         "mode": "hr",
         "priority": 90,
         "cadence_minutes": 6 * 60,
-        "config": {"queries": LINKEDIN_HR_QUERIES, "time_range": "r86400", "max_pages": 4,
+        # A weekday's searches return 50-80 ads from the last day, by relevance: 4 pages left a third of them unread
+        # in every run (measured 2026-12-23). A search stops by itself at its last page.
+        "config": {"queries": LINKEDIN_HR_QUERIES, "time_range": "r86400", "max_pages": 10,
                    "baseline_time_range": "r604800", "baseline_max_pages": 8, "stale_days": 30},
     },
     {
@@ -77,7 +81,9 @@ BUILTIN_SOURCES: list[dict] = [
         "mode": "hr",
         "priority": 85,
         "cadence_minutes": 12 * 60,
-        "config": {"max_pages": 25, "full_listing_every_hours": 24},
+        # The board keeps ads listed for years (on 2026-12-20 all 147 were from 2021 to January 2026, none added
+        # since 16 Nov): an ad posted more than 120 days ago is closed and never reopened.
+        "config": {"max_pages": 25, "full_listing_every_hours": 24, "max_age_days": 120},
     },
     {
         # jobs.workable.com: Workable's own job search (verified 2026-11-29), so companies on Workable that nobody
@@ -90,6 +96,19 @@ BUILTIN_SOURCES: list[dict] = [
         "priority": 80,
         "cadence_minutes": 12 * 60,
         "config": {"location": "Croatia", "max_pages": 15, "full_listing_every_hours": 24},
+    },
+    {
+        # cybersecurityjobsite.com: a UK board for security jobs (verified 2026-12-20, added on request). Its Croatia
+        # page held 22 jobs, all copies of ads posted elsewhere: 9 were open here already, 12 were new (10 of them
+        # EPAM's). A daily read is plenty: two list pages, and a detail page for each new IT job.
+        "key": "cybersecurityjobsite:hr",
+        "name": "CyberSecurityJobsite — Croatia",
+        "kind": "board",
+        "adapter": "cybersecurityjobsite",
+        "mode": "hr",
+        "priority": 60,
+        "cadence_minutes": 24 * 60,
+        "config": {"path": "/jobs/croatia/", "max_pages": 5},
     },
     {
         "key": "linkedin:remote",

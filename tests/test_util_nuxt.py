@@ -38,6 +38,16 @@ def test_norm_title():
     assert norm_title("Softverski inženjer – Java (m/ž)") == "softverski inzenjer java"
 
 
+def test_html_to_text_reads_like_the_page():
+    from jobradar.util import html_to_text
+
+    # an ad's own <style> (MojPosao's designed ads, some careers pages) and scripts are not its text
+    assert html_to_text('<div><ul><li><img src="tick.png"></li></ul><style>#ad ul li { margin: 3px; }</style>'
+                        "<p>Tražimo developera.</p><script>var x = {a: 1};</script></div>") == "Tražimo developera."
+    # a list item's text on its bullet's line, also when it sits in a paragraph
+    assert html_to_text("<ul><li><p>Python</p></li><li>SQL</li></ul>") == "• Python\n\n• SQL"
+
+
 def test_canonical_url_and_domain():
     u = "https://hr.linkedin.com/jobs/view/123/?position=1&pageNum=0&refId=abc&trackingId=x"
     assert canonical_url(u) == "https://hr.linkedin.com/jobs/view/123"
@@ -80,7 +90,13 @@ def test_country_of_places_abroad():
         # what was already placed keeps its country; Croatian places win
         "London, UK": "UK", "Home based - EMEA": "EU", "Pula, Labin, Rijeka, Istarska, HR": "Croatia",
         "Zagreb; Tokyo, Japan": "Croatia", "Pag, HR": "Croatia",
+        # places that left jobs abroad without a country until 2026-12-22, and Croatian ones the list lacked
+        "Bukarest , Bukarest, Rumänien": "Romania", "Remote - AMER": "Americas", "United Arab Emirates": "UAE",
+        "Wallisellen, Zürich, Schweiz": "Switzerland", "Utica, NY": "USA", "Remote (EU)": "EU",
+        "Zagrebačka županija": "Croatia", "Soblinec - Sesvete": "Croatia", "Labin": "Croatia",
+        # a location that is only a country code, unless the code is as likely a word or a US state
+        "HR": "Croatia", "BA": "Bosnia and Herzegovina", "AUT": "Austria", "IT": None, "IN": None,
         # nothing to go on stays unknown (and passes the Croatia check)
-        "Soblinec - Sesvete": None, "Remote": None, "Palo Alto, CA": None,
+        "Remote": None, "Palo Alto, CA": None,
     }
     assert {loc: detect_country(loc) for loc in cases} == cases

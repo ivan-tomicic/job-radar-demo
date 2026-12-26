@@ -37,6 +37,33 @@ def test_pages_render_and_status_update(db):
     assert 'name="status" value="applied"' in r.text, "an unknown status keeps the stored one, and the pill shows it"
 
 
+def test_jobs_on_the_company_website_are_marked(db):
+    from sqlalchemy import select
+
+    from jobradar.db.models import JobCluster
+    from jobradar.web.app import create_app
+
+    careers, board = _make_source(db, key="fake:careers", kind="careers"), _make_source(db, key="fake:board")
+    FakeAdapter.drafts = [_draft("1", "Python Backend Developer"), _draft("4", "Go Developer")]
+    run_source(careers, router=FakeRouter())
+    # the same Python job on a board, with the longer ad: the job page's "Open posting" goes there
+    FakeAdapter.drafts = [_draft("2", "Python Backend Developer", description="Python " * 40),
+                          _draft("3", "Java Developer")]
+    run_source(board, router=FakeRouter())
+    c = TestClient(create_app())
+    html = c.get("/jobs?unrated=1").text
+    assert html.count('class="site-line"') == 2, "the Python and Go jobs, not the Java one"
+    assert html.count("badge violet solid") == 1 and "not seen on LinkedIn or job boards" in html, "Go: site only"
+    assert "also on Fake" in html, "Python: on the board too"
+    with db.session_scope() as s:
+        ids = {c.title: c.id for c in s.scalars(select(JobCluster))}
+    python = c.get(f"/jobs/{ids['Python Backend Developer']}").text
+    assert 'href="https://example.hr/1" target="_blank" rel="noopener">Open their ad' in python
+    go = c.get(f"/jobs/{ids['Go Developer']}").text
+    assert 'class="site-line"' in go and "Open their ad" not in go, "its posting is the company's ad"
+    assert 'class="site-line"' not in c.get(f"/jobs/{ids['Java Developer']}").text
+
+
 def test_jobs_filters_are_dropdowns_that_show_the_current_choice(db):
     import re
 
@@ -140,6 +167,35 @@ def test_scheduler_tick_runs_end_to_end_without_claude(db):
         rep = tick(use_claude=False, notify=True)
     assert any(k == "fake:tick" for k, *_ in rep["sources"])
     assert "skipped" not in rep
+
+
+def test_a_failing_step_never_stops_the_tick(db, monkeypatch):
+    """Until 2026-12-25 the emails, the market step and monthly discovery weren't guarded: one of them raising stopped
+    the rest of the tick (publishing, backups), and the next tick the same way."""
+    from unittest.mock import patch
+
+    import jobradar.fetch.router as r
+    from jobradar.agent.runner import ClaudeError
+    from jobradar.pipeline import notify
+    from jobradar.scheduler import tick
+
+    def header_error(*a, **kw):
+        raise ValueError("Header values may not contain linefeed or carriage return characters")
+
+    def claude_error(*a, **kw):
+        raise ClaudeError("Claude error (discover): error_max_turns")
+
+    monkeypatch.setattr(notify, "send_instant_alerts", header_error)
+    monkeypatch.setattr("jobradar.market.maybe_snapshot_and_report", header_error)
+    monkeypatch.setattr("jobradar.discovery.monthly.maybe_run_monthly_discovery", claude_error)
+    reached = []
+    monkeypatch.setattr("jobradar.backup.maybe_backup", lambda: reached.append("backup") or "backup.db")
+    r.default_router.cache_clear()
+    with patch("jobradar.fetch.router.default_router", return_value=FakeRouter()):
+        rep = tick(use_claude=False, notify=True)
+    assert reached == ["backup"] and rep["backup"] == "backup.db", "the steps after the failing ones still ran"
+    with db.session_scope() as s:
+        assert notify.get_state(s, "last_tick").get("at")
 
 
 def test_tick_lock_is_exclusive(db):

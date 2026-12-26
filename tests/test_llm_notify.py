@@ -7,8 +7,8 @@ from sqlalchemy import select
 from test_ingest import FakeAdapter, _draft, _make_source
 
 from jobradar.agent.prompts import METRICS, RATING_SCHEMA, TRIAGE_SCHEMA
-from jobradar.agent.runner import ClaudeDeferred
-from jobradar.db.models import Evaluation, JobCluster, LLMTask, Notification
+from jobradar.agent.runner import ClaudeDeferred, ClaudeUnavailable
+from jobradar.db.models import Evaluation, JobCluster, LLMTask, Notification, Posting, Source
 from jobradar.pipeline import llm_queue, notify
 from jobradar.pipeline.ingest import run_source
 from jobradar.settings import Profile
@@ -40,7 +40,8 @@ def fake_claude_factory(triage_scores: dict[int, int], rating_scores: dict[int, 
             return {"results": [{"key": k, "triage_score": triage_scores[int(k[1:])], "relevant": True, "reason": "x",
                                  "is_software_role": True, "stack": ["python"], "seniority": "medior", "years_required": 2,
                                  "remote_policy": "hybrid", "eligible_from_croatia": "yes", "languages_required": [],
-                                 "salary_eur_month_min": None, "salary_eur_month_max": None} for k in keys]}
+                                 "salary_eur_month_min": None, "salary_eur_month_max": None, "role": "backend"}
+                                for k in keys]}
         assert kw["schema"] is RATING_SCHEMA and kw["model"] == "claude-opus-5-5"
         out = []
         for k in keys:
@@ -114,6 +115,44 @@ def test_already_open_jobs_after_the_baseline_digest_go_in_the_daily_digest(db):
     assert list(notify.outbox_dir().glob("*-digest.html"))[-1].read_text(encoding="utf-8").count("already open") == 2
 
 
+def test_emails_mark_jobs_on_the_company_website(db):
+    with db.session_scope() as s:
+        linkedin = Source(key="li", name="LinkedIn — Croatia", kind="board", adapter="linkedin")
+        careers = Source(key="acme", name="Acme (careers page)", kind="careers", adapter="careers")
+        ats = Source(key="beta", name="Beta (greenhouse)", kind="ats", adapter="greenhouse")
+        s.add_all([linkedin, careers, ats])
+        s.flush()
+
+        def job(title: str, score: float, *where: tuple[Source, str]) -> JobCluster:
+            c = JobCluster(company_norm="acme", title=title, title_norm=title.lower(), overall_score=score)
+            s.add(c)
+            s.flush()
+            for src, status in where:
+                s.add(Posting(source_id=src.id, external_id=f"{c.id}-{src.key}", title=title, status=status,
+                              url=f"https://{src.key}.example/{c.id}", cluster_id=c.id))
+            s.flush()
+            return c
+
+        cards = [notify.job_card(s, c) for c in (
+            job("Python Developer", 8.5, (careers, "open"), (linkedin, "closed")),  # gone from LinkedIn: site only
+            job("Go Developer", 7.0, (ats, "open"), (linkedin, "open")),
+            job("Java Developer", 7.0, (linkedin, "open")),
+        )]
+    only, also, none = (c["company_site"] for c in cards)
+    assert only["only"] and only["url"].startswith("https://acme.example/")
+    assert not also["only"] and also["also_on"] == ["LinkedIn"] and also["url"].startswith("https://beta.example/")
+    assert none is None
+    html = notify.render("email/jobs.html", heading="Daily digest", intro="", cards=cards)
+    assert html.count("🏢") == 2 and html.count("background:#6d28d9") == 1, "a solid banner only for the site-only job"
+    assert "not seen on LinkedIn or job boards" in html and "also on LinkedIn" in html
+    text = notify.to_text(cards, "Daily digest")
+    assert "🏢 ONLY ON THE COMPANY'S WEBSITE (not seen on LinkedIn or job boards): https://acme.example/" in text
+    assert "🏢 On the company's website (also on LinkedIn): https://beta.example/" in text
+    assert notify.send_instant_alerts() == 1
+    with db.session_scope() as s:
+        assert s.scalar(select(Notification.subject)).startswith("[Job Radar] 🏢 Python Developer @ acme (8.5)")
+
+
 def test_market_snapshot_and_weekly_report_catch_up_after_sleep(db):
     from datetime import datetime
 
@@ -138,6 +177,66 @@ def test_deferred_claude_keeps_tasks(db):
         tasks = s.scalars(select(LLMTask)).all()
         assert all(t.status == "pending" and t.not_before > utcnow() for t in tasks)
         assert all(t.attempts == 0 for t in tasks), "deferral doesn't burn retry attempts"
+
+
+def test_claude_being_down_keeps_tasks_like_a_usage_limit(db):
+    """An expired login or an API outage is no fault of the jobs: until 2026-12-25 three in a row would have marked
+    their task failed for good."""
+    _ingest_three(db)
+
+    def down(**kw):
+        raise ClaudeUnavailable("Claude unavailable (triage): Failed to authenticate", utcnow() + timedelta(minutes=30))
+
+    for _ in range(4):
+        assert "authenticate" in llm_queue.drain(claude=down)["stopped"]
+        with db.session_scope() as s:  # due again right away, as if the half hour had passed
+            for t in s.scalars(select(LLMTask)):
+                t.not_before = None
+    with db.session_scope() as s:
+        assert {(t.status, t.attempts) for t in s.scalars(select(LLMTask))} == {("pending", 0)}
+
+
+def test_a_title_with_a_line_break_is_mailed_on_one_line(db, monkeypatch):
+    """A careers page titled a job "Job Title: \n\n Engineering Intern". A mail header can't hold a line break, and
+    until 2026-12-25 the alert raised outside the SMTP try, which stopped every tick. Half an emoji (a lone surrogate,
+    as a job's text can hold) made a body unsendable."""
+    from jobradar import settings
+
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def login(self, *a):
+            pass
+
+        def send_message(self, msg):
+            sent.append(msg)
+
+    monkeypatch.setattr("smtplib.SMTP_SSL", FakeSMTP)
+    for k, v in (("SMTP_HOST", "smtp.example.com"), ("SMTP_FROM", "radar@example.com"),
+                 ("ALERT_EMAIL_TO", "me@example.com")):
+        monkeypatch.setenv(k, v)
+    settings.reset_caches()
+    sid = _make_source(db, key="fake:nl")
+    FakeAdapter.drafts = []
+    run_source(sid, router=FakeRouter())
+    FakeAdapter.drafts = [_draft("1", "Job Title: \n\n Python Backend Developer")]
+    run_source(sid, router=FakeRouter())
+    with db.session_scope() as s:
+        cid = s.scalar(select(JobCluster.id))
+    llm_queue.drain(claude=fake_claude_factory({cid: 9}, {cid: 9}, []))
+    assert notify.send_instant_alerts() == 1
+    assert len(sent) == 1 and sent[0]["Subject"].startswith("[Job Radar] Job Title: Python Backend Developer @ ")
+    assert notify.send_email("Feedback", "<p>Nice \ud83d</p>", "Nice \ud83d", kind="feedback") == "sent"
+    assert "Nice ?" in sent[1].get_body(("plain",)).get_content()
 
 
 def test_weighted_overall_renormalises_and_dealbreaker():
@@ -234,6 +333,47 @@ def test_market_snapshot_describes_the_ads_and_how_they_fit_you(db):
     assert '<td>Tech stack</td><td class="num">7.5</td>' in html, "the factors' table view"
 
 
+def test_triage_names_the_role_and_older_jobs_get_one_from_label_roles(db):
+    import re
+
+    from jobradar.agent.prompts import ROLE_SCHEMA, TRIAGE_PROMPT_VERSION
+    from jobradar.db.models import TriageResult
+
+    ids = _ingest_three(db)
+    llm_queue.drain(claude=fake_claude_factory({ids[0]: 9, ids[1]: 6, ids[2]: 3}, {ids[0]: 9, ids[1]: 6}, []))
+    with db.session_scope() as s:
+        tri = s.scalars(select(TriageResult)).all()
+        assert {t.extracted["role"] for t in tri} == {"backend"}, "triage stores the role it names"
+        assert {t.prompt_version for t in tri} == {TRIAGE_PROMPT_VERSION}
+        for t in tri:  # two of them triaged before triage named the role
+            if t.cluster_id != ids[2]:
+                t.extracted = {k: v for k, v in t.extracted.items() if k != "role"}
+    calls: list[dict] = []
+
+    def fake(**kw):
+        calls.append(kw)
+        keys = re.findall(r'"key": "(j\d+)"', kw["prompt"])
+        return {"results": [{"key": k, "role": "data" if k == f"j{ids[0]}" else "astrology"} for k in keys]}
+
+    seen: list[tuple] = []
+    out = llm_queue.label_roles(claude=fake, batch_size=1, progress=lambda *a: seen.append(a))
+    assert [c["kind"] for c in calls] == ["label", "label"] and calls[0]["schema"] is ROLE_SCHEMA
+    assert '"title": "Python Backend Developer"' in calls[0]["prompt"] + calls[1]["prompt"]
+    assert out == {"labelled": 1, "failed": 1, "left": 0, "stopped": None}, "a role outside the list is dropped"
+    assert len(seen) == 2 and seen[-1] == (2, 2, 1)
+    with db.session_scope() as s:
+        roles = {t.cluster_id: t.extracted.get("role") for t in s.scalars(select(TriageResult))}
+    assert roles == {ids[0]: "data", ids[1]: None, ids[2]: "backend"}
+    calls.clear()
+    llm_queue.label_roles(claude=fake)
+    assert len(calls) == 1 and f'"key": "j{ids[1]}"' in calls[0]["prompt"], "a re-run asks only for the one left"
+
+    def deferring(**kw):
+        raise ClaudeDeferred("limit", utcnow() + timedelta(hours=1))
+
+    assert llm_queue.label_roles(claude=deferring)["left"] == 1, "a usage limit stops the run; the next continues"
+
+
 def test_rescore_leaves_jobs_waiting_for_a_fresh_rating_alone(db):
     ids = _ingest_three(db)
     llm_queue.drain(claude=fake_claude_factory({ids[0]: 9, ids[1]: 9, ids[2]: 3}, {ids[0]: 9, ids[1]: 9}, []))
@@ -243,3 +383,55 @@ def test_rescore_leaves_jobs_waiting_for_a_fresh_rating_alone(db):
     assert llm_queue.rescore()["rescored"] == 0
     with db.session_scope() as s:
         assert s.get(JobCluster, ids[0]).overall_score is None
+
+
+def test_retriage_refreshes_jobs_triaged_with_an_older_prompt_after_new_jobs(db, monkeypatch):
+    import re
+
+    from jobradar.agent.prompts import TRIAGE_PROMPT_VERSION
+    from jobradar.db.models import TriageResult
+
+    ids = _ingest_three(db)
+    llm_queue.drain(claude=fake_claude_factory({ids[0]: 9, ids[1]: 3, ids[2]: 3}, {ids[0]: 9}, []))
+    with db.session_scope() as s:
+        for t in s.scalars(select(TriageResult)):
+            t.prompt_version = "t2"
+        for cid in ids[:2]:  # two long ads; the third fit in what the old prompt read
+            s.get(Posting, s.get(JobCluster, cid).best_posting_id).description = "Python backend work. " * 200
+    assert llm_queue.queue_retriage(longer_than=1500, dry_run=True) == {"queued": 2, "short_ad": 1, "already_queued": 0}
+    assert llm_queue.queue_retriage(longer_than=1500) == {"queued": 2, "short_ad": 1, "already_queued": 0}
+    assert llm_queue.queue_retriage(longer_than=1500)["already_queued"] == 2, "queued once"
+
+    with db.session_scope() as s:
+        sid = s.scalar(select(Source.id).where(Source.key == "fake:q"))
+    FakeAdapter.drafts = [*FakeAdapter.drafts, _draft("4", "Python Developer")]  # a new job arrives meanwhile
+    run_source(sid, router=FakeRouter())
+    with db.session_scope() as s:
+        new_id = s.scalar(select(JobCluster.id).where(JobCluster.id.notin_(ids)))
+    scores = {ids[0]: 4, ids[1]: 9, new_id: 3}
+    prompts: list[str] = []
+
+    def fake(**kw):
+        prompts.append(kw["prompt"])
+        return fake_claude_factory(scores, {k: 8 for k in scores}, [])(**kw)
+
+    cfg = llm_queue.config().claude
+    monkeypatch.setattr(cfg, "triage_batch_size", 1)
+    monkeypatch.setattr(cfg, "max_triage_calls_per_day", llm_queue.RETRIAGE_RESERVE)  # no room left for re-triage
+    monkeypatch.setattr(llm_queue, "items_today", lambda kind: 0)
+    assert llm_queue.triage_batch(profile=PROFILE, claude=fake)["done"] == 1
+    assert re.findall(r'"key": "(j\d+)"', prompts[0]) == [f"j{new_id}"], "the new job goes first"
+    assert llm_queue.triage_batch(profile=PROFILE, claude=fake)["done"] == 0, "the reserve is kept for new jobs"
+
+    monkeypatch.setattr(cfg, "max_triage_calls_per_day", llm_queue.RETRIAGE_RESERVE + 10)
+    out = llm_queue.drain(claude=fake)
+    assert out["triaged"] == 2 and out["rated"] == 1
+    assert "Python backend work. " * 60 in "".join(prompts), "triage now reads well past 1,500 characters"
+    with db.session_scope() as s:
+        latest = {t.cluster_id: t for t in s.scalars(select(TriageResult).order_by(TriageResult.id))}
+        assert latest[ids[0]].prompt_version == latest[ids[1]].prompt_version == TRIAGE_PROMPT_VERSION
+        assert latest[ids[2]].prompt_version == "t2"
+        c0, c1 = s.get(JobCluster, ids[0]), s.get(JobCluster, ids[1])
+        assert c0.triage_score == 4 and c0.overall_score == 9.0, "a rated job keeps its rating"
+        assert c1.triage_score == 9 and c1.overall_score == 8.0, "one that now makes the shortlist is rated"
+        assert sorted(s.scalars(select(Evaluation.cluster_id))) == sorted(ids[:2]), "no second rating for the first"

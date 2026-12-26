@@ -1,0 +1,48 @@
+{% from "_macros.html" import icon %}
+{#- Chart cards for the pages that draw with static/charts.js (market, usage, sources):
+    {% from "_charts.html" import chart_card, view_toggle, data_table %} #}
+
+{#- The chart ⇄ table buttons of a card (charts.js switches the view) -#}
+{% macro view_toggle() %}
+<div class="aside seg" role="group" aria-label="View">
+  <button type="button" aria-pressed="true" data-view="chart" title="Chart">{{ icon("bar") }}</button>
+  <button type="button" aria-pressed="false" data-view="table" title="Table">{{ icon("table") }}</button>
+</div>
+{%- endmacro %}
+
+{#- A card's table view: `table` = {cols, rows}, each row its label then preformatted values -#}
+{% macro data_table(label, table) %}
+<div class="data-table"><table>
+  <thead><tr><th>{{ label }}</th>{% for c in table.cols %}<th class="num">{{ c }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for r in table.rows %}<tr><td>{{ r[0] }}</td>{% for v in r[1:] %}<td class="num">{{ v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table></div>
+{%- endmacro %}
+
+{#- One chart with its table view. `rows` decides whether there is anything to show; `table` (cols + preformatted rows)
+    replaces the default two-column table; `legend` is (label, CSS colour variable) pairs; `sub` the chart's takeaway;
+    `empty` what the card says without data (title, text). #}
+{% macro chart_card(id, title, rows, label, cls="", events=[], sub="", legend=[], table=none,
+                    empty=("No snapshot yet", "Snapshots are taken nightly.")) %}
+<section class="card chart-card" id="card-{{ id }}">
+  <div class="card-head">
+    <div class="grow"><h2>{{ title }}</h2>{% if sub and rows %}<p class="chart-sub">{{ sub }}</p>{% endif %}</div>
+    {{ view_toggle() }}
+  </div>
+  {% if rows %}
+  {% if legend %}<div class="chart-legend">{% for name, color in legend %}<span><i style="background:var(--{{ color }})"></i>{{ name }}</span>{% endfor %}</div>{% endif %}
+  <div class="chart {{ cls }}"><canvas id="{{ id }}" role="img" aria-label="{{ title }}{{ ': ' ~ sub if sub }}"></canvas></div>
+  {% if events %}
+  <div class="chart-events">
+    <p>Dashed lines mark changes in what Job Radar tracks, not in the market. Hover a day for details.</p>
+    <ol>{% for e in events %}<li title="{{ e.detail }}"><span class="ev-n">{{ e.n }}</span><span class="ev-day">{{ e.when }}</span>{{ e.label }}</li>{% endfor %}</ol>
+  </div>
+  {% endif %}
+  {% if table %}{{ data_table(label, table) }}{% else %}
+  <div class="data-table"><table>
+    <thead><tr><th>{{ label }}</th><th class="num">Jobs</th>{% if events %}<th>Tracking change</th>{% endif %}</tr></thead>
+    <tbody>{% for k, v in rows %}<tr><td>{{ k }}</td><td class="num">{{ v|int }}</td>
+      {%- if events %}<td>{% for e in events if e.day == k %}<span title="{{ e.detail }}">{{ e.label }}{% if e.date != k %} ({{ e.when }}){% endif %}</span>{{ "; " if not loop.last }}{% endfor %}</td>{% endif %}</tr>{% endfor %}</tbody>
+  </table></div>{% endif %}
+  {% else %}<div class="empty" style="padding:40px 0">{{ icon("bar") }}<b>{{ empty[0] }}</b>{{ empty[1] }}</div>{% endif %}
+</section>
+{% endmacro %}

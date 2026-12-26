@@ -1,41 +1,9 @@
-{% extends "base.html" %}{% from "_macros.html" import icon %}
+{% extends "base.html" %}{% from "_macros.html" import icon %}{% from "_charts.html" import chart_card, view_toggle %}
 {% block title %}Market · Job Radar{% endblock %}
 {% set sub = sub or {} %}{% set tables = tables or {} %}{% set legend = legend or {} %}
 {% macro delta(v, unit="") -%}
 {%- if v is not none -%}<span class="{{ 'ink-good' if v > 0 else ('ink-bad' if v < 0 else '') }}">{{ '+' if v > 0 else '' }}{{ v|int }}</span> {{ unit }}{%- endif -%}
 {%- endmacro %}
-{#- One chart with its table view. `rows` decides whether there is anything to show; `table` (cols + preformatted rows)
-    replaces the default two-column table; `legend` is (label, CSS colour variable) pairs; `sub` the chart's takeaway. #}
-{% macro chart_card(id, title, rows, label, cls="", events=[], sub="", legend=[], table=none) %}
-<section class="card chart-card" id="card-{{ id }}">
-  <div class="card-head">
-    <div class="grow"><h2>{{ title }}</h2>{% if sub and rows %}<p class="chart-sub">{{ sub }}</p>{% endif %}</div>
-    <div class="aside seg" role="group" aria-label="View">
-      <button type="button" aria-pressed="true" data-view="chart" title="Chart">{{ icon("bar") }}</button>
-      <button type="button" aria-pressed="false" data-view="table" title="Table">{{ icon("table") }}</button>
-    </div>
-  </div>
-  {% if rows %}
-  {% if legend %}<div class="chart-legend">{% for name, color in legend %}<span><i style="background:var(--{{ color }})"></i>{{ name }}</span>{% endfor %}</div>{% endif %}
-  <div class="chart {{ cls }}"><canvas id="{{ id }}" role="img" aria-label="{{ title }}{{ ': ' ~ sub if sub }}"></canvas></div>
-  {% if events %}
-  <div class="chart-events">
-    <p>Dashed lines mark changes in what Job Radar tracks, not in the market. Hover a day for details.</p>
-    <ol>{% for e in events %}<li title="{{ e.detail }}"><span class="ev-n">{{ e.n }}</span><span class="ev-day">{{ e.when }}</span>{{ e.label }}</li>{% endfor %}</ol>
-  </div>
-  {% endif %}
-  <div class="data-table"><table>
-    {%- if table %}
-    <thead><tr><th>{{ label }}</th>{% for c in table.cols %}<th class="num">{{ c }}</th>{% endfor %}</tr></thead>
-    <tbody>{% for r in table.rows %}<tr><td>{{ r[0] }}</td>{% for v in r[1:] %}<td class="num">{{ v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
-    {%- else %}
-    <thead><tr><th>{{ label }}</th><th class="num">Jobs</th>{% if events %}<th>Tracking change</th>{% endif %}</tr></thead>
-    <tbody>{% for k, v in rows %}<tr><td>{{ k }}</td><td class="num">{{ v|int }}</td>
-      {%- if events %}<td>{% for e in events if e.day == k %}<span title="{{ e.detail }}">{{ e.label }}{% if e.date != k %} ({{ e.when }}){% endif %}</span>{{ "; " if not loop.last }}{% endfor %}</td>{% endif %}</tr>{% endfor %}</tbody>
-    {%- endif %}</table></div>
-  {% else %}<div class="empty" style="padding:40px 0">{{ icon("bar") }}<b>No snapshot yet</b>Snapshots are taken nightly.</div>{% endif %}
-</section>
-{% endmacro %}
 
 {% block content %}
 <div class="page-head">
@@ -72,11 +40,15 @@
 <h2 class="section-title">{{ icon("layers") }}The open jobs</h2>
 <div class="grid2">
   {{ chart_card("tech", "Most requested technologies", data.tech.rows, "Technology", "tall", sub=sub.tech, legend=legend.tech, table=tables.tech) }}
-  {{ chart_card("companies", "Most active employers", data.companies, "Employer", "tall") }}
+  {{ chart_card("companies", "Most active employers", data.companies.rows, "Employer", "tall", sub=sub.companies, legend=legend.companies, table=tables.companies) }}
+  {{ chart_card("roles", "Kinds of IT jobs", data.roles, "Kind of work", "mid", sub=sub.roles, table=tables.roles,
+                empty=("No roles yet", "Claude's triage names each job's kind of work.")) }}
   {{ chart_card("seniority", "Seniority", data.seniority, "Seniority", "mid") }}
-  {{ chart_card("cities", "Cities", data.cities, "City", "mid") }}
   {{ chart_card("experience", "Experience asked for", data.experience, "Years", sub=sub.experience, legend=legend.experience, table=tables.experience) }}
   {{ chart_card("work_mode", "Work mode", data.work_mode, "Work mode", sub=sub.work_mode, table=tables.work_mode) }}
+  {{ chart_card("cities", "Cities", data.cities, "City", "mid") }}
+  {{ chart_card("size", "Employer size", data.size, "Employees", "mid", sub=sub.size, table=tables.size,
+                empty=("No sizes known yet", "Sizes come from the Joberty and court-register imports.")) }}
 </div>
 
 <h2 class="section-title">{{ icon("rss") }}Where they are posted</h2>
@@ -86,251 +58,77 @@
 <div class="grid2">
   {{ chart_card("funnel", "From the market to your shortlist", data.funnel, "Stage", "mid", sub=sub.funnel, table=tables.funnel) }}
   {{ chart_card("factors", "What holds your matches back", data.factors, "Factor", "mid", sub=sub.factors, table=tables.factors) }}
+  {{ chart_card("weekly", "Good matches found per week", data.weekly.rows, "Week", sub=sub.weekly, legend=legend.weekly, table=tables.weekly,
+                empty=("No new jobs rated yet", "Jobs found after the first scrape of each source count here.")) }}
+  {{ chart_card("levels", "Your experience against each level", data.levels.rows, "Level", sub=sub.levels, legend=legend.levels, table=tables.levels,
+                empty=("No years stated yet", "Ads that state the years they ask for show here.")) }}
+  {{ chart_card("fit_tech", "How each technology's jobs fit you", data.fit_tech, "Technology", "tall", sub=sub.fit_tech, legend=legend.fit_tech, table=tables.fit_tech,
+                empty=("Not enough rated jobs yet", "A technology shows once Claude has rated 10 of its open jobs.")) }}
+  {{ chart_card("gaps", "Skills that would widen your matches", data.gaps, "Technology", "tall", sub=sub.gaps, legend=legend.gaps, table=tables.gaps,
+                empty=("Nothing to suggest yet", "Shows once Claude has rated open jobs you nearly fit.")) }}
 </div>
+{% if pairs %}
+<section class="card chart-card mt-16" id="card-pairs">
+  <div class="card-head">
+    <div class="grow"><h2>Skills that go together</h2>{% if sub.pairs %}<p class="chart-sub">{{ sub.pairs }}</p>{% endif %}</div>
+    {{ view_toggle() }}
+  </div>
+  <div class="chart-legend"><span><i class="heat-scale"></i>Open jobs asking for both: more is darker</span><span><span><b>Bold</b>: in your preferred stack</span></span></div>
+  <div class="chart heat-wrap">
+    <table class="heat" aria-label="Open IT jobs asking for each pair of technologies">
+      <thead><tr><td></td>{% for t, mine in pairs.techs %}<th scope="col"{% if mine %} class="mine"{% endif %}><span>{{ t }}</span></th>{% endfor %}</tr></thead>
+      <tbody>
+      {%- for r in pairs.rows %}
+      <tr><th scope="row"{% if r.mine %} class="mine"{% endif %}>{{ r.tech }}<span class="n">{{ r.total }}</span></th>
+        {%- for c in r.cells %}{% if c is none %}<td class="self"></td>{% else %}<td style="--v:{{ c.v }}" title="{{ c.title }}">{{ c.n or "" }}</td>{% endif %}{% endfor %}</tr>
+      {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="data-table"><table>
+    <thead><tr><th>Technology</th><th class="num">Open jobs</th><th>Most often asked with</th></tr></thead>
+    <tbody>{% for r in pairs.rows %}<tr><td>{{ r.tech }}</td><td class="num">{{ r.total }}</td><td>{{ r.partners or "–" }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="/static/charts.js?v={{ asset_v }}"></script>
 <script>
-(() => {
+JRCharts.draw(C => {
   const D = {{ data_json|safe }};
-  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const day = iso => { const [, m, d] = iso.split("-"); return `${+d} ${MONTHS[+m - 1]}`; };
-  const nice = s => {
-    const t = String(s).replace(/_/g, " ").replace(/\s+d\.o\.o\.?/i, "").replace(/^./, c => c.toUpperCase());
-    return t.length > 26 ? t.slice(0, 25) + "…" : t;
-  };
-  const fmt = n => Math.round(n).toLocaleString("en");
-  const charts = [];
-
-  function tokens() {
-    const css = getComputedStyle(document.documentElement), v = k => css.getPropertyValue(k).trim();
-    return { series: v("--series-1"), text: v("--text"), text2: v("--text-2"), muted: v("--muted"),
-             grid: v("--chart-grid"), axis: v("--chart-axis"), surface: v("--surface"), border: v("--border-strong"),
-             font: v("--font"), paint: key => v(`--${key}`) };  // paint("ramp-1"): a colour named by the server
-  }
-  function wash(hex, a) {  // the series hue as a translucent fill
-    const n = parseInt(hex.slice(1), 16);
-    return `rgba(${n >> 16 & 255}, ${n >> 8 & 255}, ${n & 255}, ${a})`;
-  }
-
-  // a vertical hairline at the hovered day (line charts)
-  const crosshair = {
-    id: "crosshair",
-    afterDatasetsDraw(chart) {
-      const a = chart.tooltip?.getActiveElements?.();
-      if (!a || !a.length || chart.config.type !== "line") return;
-      const x = a[0].element.x, { top, bottom } = chart.chartArea, ctx = chart.ctx;
-      ctx.save(); ctx.strokeStyle = tokens().axis; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(x + .5, top); ctx.lineTo(x + .5, bottom); ctx.stroke(); ctx.restore();
-    },
-  };
-  // the value at the tip of each horizontal bar; a stacked bar shows its total
-  const tipLabels = {
-    id: "tipLabels",
-    afterDatasetsDraw(chart, _args, opts) {
-      if (chart.options.indexAxis !== "y") return;
-      const t = tokens(), ctx = chart.ctx, x = chart.scales.x, sets = chart.data.datasets, show = opts.format || fmt;
-      ctx.save(); ctx.fillStyle = t.text2; ctx.font = `600 12px ${t.font}`; ctx.textBaseline = "middle";
-      chart.getDatasetMeta(0).data.forEach((bar, i) => {
-        const total = sets.reduce((sum, d) => sum + (d.data[i] || 0), 0);
-        ctx.fillText(show(total), x.getPixelForValue(total) + 6, bar.y);
-      });
-      ctx.restore();
-    },
-  };
-
-  // changes in what Job Radar tracks (config's market_events): a dashed line on the day, under the data line, topped by
-  // a badge numbered as in the key under the chart; the tooltip of that day names them
-  const BADGE = 8;  // radius
-  function eventMarks(rows) {
-    const at = new Map(rows.map((r, i) => [r[0], i]));
-    const marks = (D.events || []).filter(e => at.has(e.day)).map(e => ({ ...e, i: at.get(e.day) }));
-    const plugin = {
-      id: "events",
-      beforeDatasetsDraw(chart) {
-        if (!marks.length) return;
-        const t = tokens(), ctx = chart.ctx, { top, bottom } = chart.chartArea, x = i => chart.scales.x.getPixelForValue(i);
-        ctx.save();
-        ctx.strokeStyle = t.text2; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
-        for (const i of new Set(marks.map(m => m.i))) {
-          const px = Math.round(x(i)) + .5;
-          ctx.beginPath(); ctx.moveTo(px, top - 4); ctx.lineTo(px, bottom); ctx.stroke();
-        }
-        ctx.setLineDash([]); ctx.font = `600 10.5px ${t.font}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-        let prev = -Infinity;
-        for (const m of marks) {  // date order; a badge that would touch the one before steps right
-          const cx = Math.max(x(m.i), prev + 2 * BADGE + 3), cy = top - BADGE - 4;
-          prev = cx;
-          ctx.fillStyle = t.text2; ctx.beginPath(); ctx.arc(cx, cy, BADGE, 0, 2 * Math.PI); ctx.fill();
-          ctx.fillStyle = t.surface; ctx.fillText(String(m.n), cx, cy + .5);
-        }
-        ctx.restore();
-      },
-    };
-    const footer = items => marks.filter(m => m.i === items[0].dataIndex)
-      .flatMap(m => [`${m.n} · ${m.label}`, ...wrap(m.detail)]);
-    return { marks, plugin, footer };
-  }
-  function wrap(s, width = 46) {  // tooltips don't wrap on their own
-    const lines = [];
-    for (const w of String(s || "").split(/\s+/).filter(Boolean)) {
-      const last = lines.length - 1;
-      if (last >= 0 && (lines[last] + " " + w).length <= width) lines[last] += " " + w; else lines.push(w);
-    }
-    return lines;
-  }
-
-  function base(t) {
-    return {
-      maintainAspectRatio: false, animation: { duration: 400 },
-      layout: { padding: { right: 8 } },
-      interaction: { mode: "index", intersect: false },
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          backgroundColor: t.surface, borderColor: t.border, borderWidth: 1, padding: 10, cornerRadius: 8,
-          titleColor: t.muted, titleFont: { weight: "500", size: 12 }, bodyColor: t.text, bodyFont: { weight: "600", size: 13 },
-          displayColors: false, caretSize: 0,
-        },
-      },
-    };
-  }
-  const axis = (t, extra = {}) => ({
-    grid: { color: t.grid, drawTicks: false }, border: { display: false },
-    ticks: { color: t.muted, padding: 8, font: { size: 11.5 } }, ...extra,
-  });
-
-  function lineChart(id, rows, unit, withEvents = false) {
-    const el = document.getElementById(id); if (!el) return;
-    const t = tokens(), ev = eventMarks(withEvents ? rows : []);
-    charts.push(new Chart(el, {
-      type: "line",
-      data: { labels: rows.map(r => r[0]), datasets: [{ data: rows.map(r => r[1]), borderColor: t.series, borderWidth: 2,
-        backgroundColor: wash(t.series, .1), fill: "origin", tension: .3, pointRadius: 0, pointHoverRadius: 5,
-        pointHoverBackgroundColor: t.series, pointHoverBorderColor: t.surface, pointHoverBorderWidth: 2,
-        borderCapStyle: "round", borderJoinStyle: "round" }] },
-      options: { ...base(t),
-        layout: { padding: { right: 8, top: ev.marks.length ? 2 * BADGE + 6 : 0 } },
-        scales: {
-          x: axis(t, { grid: { display: false }, ticks: { color: t.muted, maxRotation: 0, autoSkipPadding: 24, font: { size: 11.5 },
-                 callback(v) { return day(this.getLabelForValue(v)); } } }),
-          y: axis(t, { beginAtZero: true, ticks: { color: t.muted, padding: 8, precision: 0, maxTicksLimit: 6, font: { size: 11.5 } } }),
-        },
-        plugins: { ...base(t).plugins, tooltip: { ...base(t).plugins.tooltip,
-          footerColor: t.text2, footerFont: { weight: "500", size: 12 }, footerMarginTop: 8, footerSpacing: 3,
-          callbacks: { title: i => day(i[0].label), label: i => `${fmt(i.parsed.y)} ${unit}`, footer: ev.footer } } } },
-      plugins: [crosshair, ev.plugin],
-    }));
-  }
-
-  // columns: days by default (labels thinned to fit); `color(row)` names each column's colour, `tick`/`title` label the
-  // x axis and the tooltip, `everyTick` keeps a short scale's every label
-  function columnChart(id, rows, unit, { color, tick = day, title = day, xTitle, everyTick = false } = {}) {
-    const el = document.getElementById(id); if (!el) return;
-    const t = tokens(), fill = color ? rows.map(r => t.paint(color(r))) : t.series;
-    charts.push(new Chart(el, {
-      type: "bar",
-      data: { labels: rows.map(r => r[0]), datasets: [{ data: rows.map(r => r[1]), backgroundColor: fill,
-        hoverBackgroundColor: color ? fill : wash(t.series, .75), borderRadius: 4, borderSkipped: "start", maxBarThickness: 24,
-        barPercentage: .78, categoryPercentage: 1 }] },
-      options: { ...base(t),
-        scales: {
-          x: axis(t, { grid: { display: false }, ticks: { color: t.muted, maxRotation: 0, autoSkip: !everyTick, autoSkipPadding: 24,
-                 font: { size: 11.5 }, callback(v) { return tick(this.getLabelForValue(v)); } },
-                 title: { display: !!xTitle, text: xTitle, color: t.muted, font: { size: 11.5 }, padding: { top: 6 } } }),
-          y: axis(t, { beginAtZero: true, ticks: { color: t.muted, padding: 8, precision: 0, maxTicksLimit: 6, font: { size: 11.5 } } }),
-        },
-        plugins: { ...base(t).plugins, tooltip: { ...base(t).plugins.tooltip,
-          callbacks: { title: i => title(i[0].label), label: i => `${fmt(i.parsed.y)} ${unit}` } } } },
-    }));
-  }
-
-  // horizontal bars, largest first as the server sends them; `max` fixes the scale (scores out of 10)
-  function barChart(id, rows, { color, format = fmt, max, label = i => `${fmt(i.parsed.x)} open jobs` } = {}) {
-    const el = document.getElementById(id); if (!el) return;
-    const t = tokens(), fill = color ? rows.map(r => t.paint(color(r))) : t.series;
-    charts.push(new Chart(el, {
-      type: "bar",
-      data: { labels: rows.map(r => nice(r[0])), datasets: [{ data: rows.map(r => r[1]), backgroundColor: fill,
-        hoverBackgroundColor: color ? fill : wash(t.series, .75), borderRadius: 4, borderSkipped: "start", maxBarThickness: 20,
-        barPercentage: .72, categoryPercentage: 1 }] },
-      options: { ...base(t), indexAxis: "y", interaction: { mode: "nearest", axis: "y", intersect: false },
-        layout: { padding: { right: 40 } },
-        scales: {
-          x: { display: false, beginAtZero: true, ...(max ? { max } : { suggestedMax: Math.max(...rows.map(r => r[1]), 1) * 1.04 }) },
-          y: axis(t, { grid: { display: false }, ticks: { color: t.text2, padding: 6, font: { size: 12.5 } } }),
-        },
-        plugins: { ...base(t).plugins, tipLabels: { format },
-          tooltip: { ...base(t).plugins.tooltip, callbacks: { label } } } },
-      plugins: [tipLabels],
-    }));
-  }
-
-  // horizontal stacked bars: spec = {series: [{label, color}], rows: [[name, [value per series]]]}; a 2px surface gap
-  // between the parts, the total at the tip, every part in the tooltip
-  function stackedBarChart(id, spec, unit) {
-    const el = document.getElementById(id); if (!el) return;
-    const t = tokens(), rows = spec.rows, totals = rows.map(r => r[1].reduce((a, b) => a + b, 0));
-    charts.push(new Chart(el, {
-      type: "bar",
-      data: { labels: rows.map(r => nice(r[0])), datasets: spec.series.map((s, k) => {
-        const c = t.paint(s.color);
-        return { label: s.label, data: rows.map(r => r[1][k]), backgroundColor: c, hoverBackgroundColor: c,
-                 borderColor: t.surface, borderWidth: { right: 2 }, borderRadius: 4, borderSkipped: "start",
-                 maxBarThickness: 20, barPercentage: .72, categoryPercentage: 1 };
-      }) },
-      options: { ...base(t), indexAxis: "y", interaction: { mode: "index", axis: "y", intersect: false },
-        layout: { padding: { right: 44 } },
-        scales: {
-          x: { display: false, stacked: true, beginAtZero: true, suggestedMax: Math.max(...totals, 1) * 1.04 },
-          y: axis(t, { stacked: true, grid: { display: false }, ticks: { color: t.text2, padding: 6, font: { size: 12.5 } } }),
-        },
-        plugins: { ...base(t).plugins, tooltip: { ...base(t).plugins.tooltip,
-          displayColors: true, boxWidth: 10, boxHeight: 10, boxPadding: 4, bodyFont: { weight: "500", size: 12.5 },
-          footerColor: t.muted, footerFont: { weight: "500", size: 12 }, filter: i => i.parsed.x > 0,
-          callbacks: { label: i => `${i.dataset.label}: ${fmt(i.parsed.x)}`,
-                       labelColor: i => ({ backgroundColor: i.dataset.backgroundColor, borderColor: i.dataset.backgroundColor,
-                                           borderWidth: 0, borderRadius: 2 }),
-                       footer: items => `${fmt(totals[items[0].dataIndex])} ${unit}` } } } },
-      plugins: [tipLabels],
-    }));
-  }
-
-  const stated = r => r[0] === "Not stated" ? "chart-context" : "series-1";  // the jobs whose ad doesn't say recede
-
-  function render() {
-    charts.splice(0).forEach(c => c.destroy());
-    Chart.defaults.font.family = tokens().font;
-    lineChart("open", D.open, "open IT jobs", true);
-    columnChart("new", D.new, "new IT jobs");
-    stackedBarChart("tech", D.tech, "open jobs");
-    barChart("companies", D.companies);
-    barChart("seniority", D.seniority, { color: stated });
-    barChart("cities", D.cities, { color: stated });
-    columnChart("experience", D.experience, "ads", {
-      color: r => r[2] ? "series-1" : "chart-context", tick: s => s, xTitle: "Years of experience asked for", everyTick: true,
-      title: s => s === "0" ? "No experience asked for" : `${s} year${s === "1" ? "" : "s"}` });
-    barChart("work_mode", D.work_mode, { color: stated });
-    stackedBarChart("channels", D.channels, "open IT jobs");
-    barChart("funnel", D.funnel, { label: i => [`${fmt(i.parsed.x)} jobs`,
-      `${Math.round(100 * i.parsed.x / (D.funnel[0][1] || 1))}% of the open IT jobs`] });
-    barChart("factors", D.factors, { max: 10, format: v => v.toFixed(1), label: i => {
-      const [, avg, n, low] = D.factors[i.dataIndex];
-      return [`${avg.toFixed(1)} of 10 on average`, `${fmt(low)} of ${fmt(n)} rated jobs score it 4 or lower`];
-    } });
-  }
-  // measure axis labels with the web font, not the fallback it replaces
-  (document.fonts ? document.fonts.ready : Promise.resolve()).then(render);
-  document.addEventListener("themechange", render);
-
-  // chart ⇄ table per card
-  document.addEventListener("click", e => {
-    const b = e.target.closest("[data-view]"); if (!b) return;
-    const card = b.closest(".chart-card");
-    card.classList.toggle("as-table", b.dataset.view === "table");
-    b.parentElement.querySelectorAll("[data-view]").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
-  });
-})();
+  const stated = r => D.recede.includes(r[0]) ? "chart-context" : "series-1";  // jobs whose ad doesn't say recede
+  const yrs = s => s === "0" ? "No experience asked for" : `${s} year${s === "1" ? "" : "s"}`;
+  C.lineChart("open", D.open, "open IT jobs", { events: D.events });
+  C.columnChart("new", D.new, "new IT jobs");
+  C.stackedBarChart("tech", D.tech, "open jobs");
+  C.stackedBarChart("companies", D.companies, "open IT jobs");
+  C.barChart("roles", D.roles, { color: stated });
+  C.barChart("seniority", D.seniority, { color: stated });
+  C.columnChart("experience", D.experience, "ads", {
+    color: r => r[2] ? "series-1" : "chart-context", tick: s => s, title: yrs, xTitle: "Years of experience asked for",
+    everyTick: true });
+  C.barChart("work_mode", D.work_mode, { color: stated });
+  C.barChart("cities", D.cities, { color: stated });
+  C.barChart("size", D.size, { color: stated, label: i => `${C.fmt(i.parsed.x)} open IT jobs` });
+  C.stackedBarChart("channels", D.channels, "open IT jobs");
+  C.barChart("funnel", D.funnel, { label: i => [`${C.fmt(i.parsed.x)} jobs`,
+    `${Math.round(100 * i.parsed.x / (D.funnel[0][1] || 1))}% of the open IT jobs`] });
+  C.barChart("factors", D.factors, { max: 10, format: v => v.toFixed(1), label: i => {
+    const [, avg, n, low] = D.factors[i.dataIndex];
+    return [`${avg.toFixed(1)} of 10 on average`, `${C.fmt(low)} of ${C.fmt(n)} rated jobs score it 4 or lower`];
+  } });
+  C.stackedColumnChart("weekly", D.weekly, "good matches", {
+    tick: C.day, title: w => `Week of ${C.day(w)}${D.weekly.notes[w] ? ` (${D.weekly.notes[w]})` : ""}` });
+  C.stackedBarChart("levels", D.levels, "ads that state the years");
+  C.barChart("fit_tech", D.fit_tech, {
+    max: 10, format: v => v.toFixed(1), ref: { value: D.fit_mean, label: `Average ${(D.fit_mean || 0).toFixed(1)}` },
+    color: r => r[1] >= D.fit_mean ? "series-1" : "ramp-1",
+    label: i => { const [, avg, n, good] = D.fit_tech[i.dataIndex];
+      return [`${avg.toFixed(1)} of 10 on average`, `${C.fmt(n)} rated jobs, ${C.fmt(good)} of them a good match`]; } });
+  C.barChart("gaps", D.gaps, { color: r => r[2], label: i => `${C.fmt(i.parsed.x)} jobs you nearly fit ask for it` });
+});
 </script>
 {% endblock %}

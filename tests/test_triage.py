@@ -83,6 +83,42 @@ def test_import_triage_and_pacing(db, monkeypatch):
     assert looked_up == [5, 2], "the day's allowance is shared across ticks"
 
 
+def test_a_homepage_typo_doesnt_stop_a_lookup_and_one_that_keeps_failing_leaves_the_queue(db, monkeypatch):
+    from jobradar.careers.cleaner import links
+
+    # A typo'd link on a homepage (as on a real one: "http://www.<photographer>.hr]") made urljoin raise
+    home = '<a href="http://www.photographer.hr]">Photos</a> <a href="/karijere">Karijere</a>'
+    assert [lk["href"] for lk in links(home, "https://typo.hr")] == ["https://typo.hr/karijere"]
+    with db.session_scope() as s:
+        s.add(Company(name="Typo d.o.o.", norm_name="typo", status="active", website="https://typo.hr",
+                      domain="typo.hr", relevance=0.35))
+        s.add(Company(name="Broken d.o.o.", norm_name="broken", status="active", website="https://broken.hr",
+                      domain="broken.hr", relevance=0.3))
+    router = FakeRouter({r"typo\.hr/?$": lambda u: home, r"typo\.hr/karijere": lambda u: "<h1>Karijere</h1>"})
+    import jobradar.discovery.finder as finder
+
+    find = finder.find_careers
+
+    def find_or_fail(website, r, **kw):  # a lookup that raises every time, whatever the reason
+        if "broken" in website:
+            raise ValueError("Invalid IPv6 URL")
+        return find(website, r, **kw)
+
+    monkeypatch.setattr(finder, "find_careers", find_or_fail)  # imported at call time: patched at its home
+    first = dict(triage.discover_batch(limit=5, router=router))
+    assert not first["Typo d.o.o."].startswith("error"), first
+    assert first["Broken d.o.o."] == "error: ValueError"
+    assert dict(triage.discover_batch(limit=5, router=router)) == {"Broken d.o.o.": "error: ValueError"}
+    assert triage.backlog_counts()["to_look_up"] == 1, "still queued after two failures"
+    assert dict(triage.discover_batch(limit=5, router=router)) == {
+        "Broken d.o.o.": "error: ValueError (gave up after 3 tries)"}
+    assert triage.backlog_counts()["to_look_up"] == 0, "the third failure takes it out of the queue"
+    assert triage.discover_batch(limit=5, router=router) == []
+    with db.session_scope() as s:
+        notes = json.loads(s.scalar(select(Company.notes).where(Company.norm_name == "broken")))
+    assert notes["lookup_failures"] == 3 and notes["lookup_error"].endswith("ValueError: Invalid IPv6 URL")
+
+
 def test_dead_website_detection():
     assert triage._looks_dead("homepage failed: brightdata error 502: could not resolve host acme.hr site unreachable")
     assert not triage._looks_dead("homepage failed: BudgetExceeded: brightdata soft budget reached site unreachable")
@@ -204,3 +240,57 @@ def test_register_import_runs_every_three_weeks_at_night(db, monkeypatch):
         state["failed_at"] = (utcnow() - timedelta(hours=7)).isoformat()
         set_state(s, sudreg.STATE_KEY, state)
     assert sudreg.maybe_import_register(night, router=router)["already_known"] == 3, "then it tries again"
+
+
+def test_our_own_budget_pauses_lookups_and_uses_none_up(db, monkeypatch):
+    """A refusal from our own budget (BrightData past its soft limit) isn't the company's site failing: until
+    2026-12-25 the finder took it for one, and the company left the queue as checked, with no careers page."""
+    import pytest
+
+    from jobradar.discovery.finder import find_careers
+    from jobradar.fetch.ledger import Ledger
+    from jobradar.fetch.types import BudgetExceeded
+    from jobradar.settings import config
+
+    with db.session_scope() as s:
+        s.add(Company(name="Acme d.o.o.", norm_name="acme", status="active", website="https://acme.hr",
+                      domain="acme.hr", relevance=0.6))
+
+    class Broke:
+        def get(self, url, **kw):
+            raise BudgetExceeded("brightdata", 4000, 4000, soft=True)
+
+    with pytest.raises(BudgetExceeded):
+        find_careers("https://acme.hr", Broke())
+    assert triage.discover_batch(limit=5, router=Broke())[0][1].startswith("skipped: ")
+    assert triage.backlog_counts()["to_look_up"] == 1, "still queued: not checked, not given up"
+    with db.session_scope() as s:
+        assert "lookup_failures" not in (s.scalar(select(Company.notes).where(Company.norm_name == "acme")) or "")
+
+    Ledger(config()).record("brightdata", "request", units=4000)  # 80% of the 5,000 a month: the soft limit
+    monkeypatch.setattr(triage, "discover_batch", lambda limit: pytest.fail("no lookups past the soft limit"))
+    assert triage.work_backlog(use_claude=False)["looked_up"].startswith("paused: ")
+
+
+def test_website_guessing_that_fails_leaves_the_companies_for_next_month(db, monkeypatch):
+    """Monthly discovery: a failed Haiku call (not a usage limit) escaped promote_harvested until 2026-12-25, and the
+    tick didn't catch it, so every tick stopped there until it worked."""
+    from test_ingest import FakeAdapter, _draft, _make_source
+
+    from jobradar.agent.runner import ClaudeError
+    from jobradar.db.models import JobCluster
+    from jobradar.discovery.monthly import promote_harvested
+    from jobradar.pipeline.ingest import run_source
+
+    FakeAdapter.drafts = [_draft("1", "Java Developer", company="Nova Firma")]
+    run_source(_make_source(db, key="fake:monthly"), router=FakeRouter())
+    with db.session_scope() as s:
+        s.scalar(select(JobCluster)).triage_score = 7
+
+    def failing(*a, **kw):
+        raise ClaudeError("Claude error (discover): error_max_turns")
+
+    monkeypatch.setattr("jobradar.agent.runner.run_claude", failing)
+    assert promote_harvested() == {"promoted": 0, "websites_guessed": 0}
+    with db.session_scope() as s:
+        assert s.scalar(select(Company.status).where(Company.norm_name == "nova firma")) == "harvested"

@@ -7,6 +7,8 @@
   so it can never make network requests from this machine except through our FetchRouter.
 * Politeness on a subscription: rate-limit events are watched; when the window is nearly used up the
   runner raises ClaudeDeferred and the queue retries after the reset.
+* An expired login, an API outage or a CLI that doesn't start raises ClaudeUnavailable (a ClaudeDeferred): the work
+  waits for Claude to be back, and no task is charged an attempt.
 """
 
 from __future__ import annotations
@@ -40,6 +42,30 @@ class ClaudeDeferred(ClaudeError):
     def __init__(self, message: str, retry_at: datetime):
         super().__init__(message)
         self.retry_at = retry_at
+
+
+class ClaudeUnavailable(ClaudeDeferred):
+    """Claude can't be used right now, whatever the task: the login expired, the API is overloaded or down, the CLI
+    didn't start. Deferred like a usage limit, so no task is charged an attempt for it. Until 2026-12-25 these counted
+    as task errors: an outage that outlasted a task's three attempts would have marked its jobs `failed` for good (the
+    login did expire on 2026-12-19)."""
+
+
+UNAVAILABLE_RETRY = timedelta(minutes=30)
+_UNAVAILABLE_STATUS = (401, 403, 408, 500, 502, 503, 504, 529)
+_AUTH_HINTS = ("failed to authenticate", "claude auth login", "run /login", "setup-token", "invalid api key",
+               "oauth token has expired", "authentication_error", "credit balance is too low")
+_OUTAGE_HINTS = ("overloaded", "api error: 5", "connection error", "request timed out", "econnreset", "econnrefused",
+                 "etimedout", "fetch failed", "service unavailable", "bad gateway", "internal server error")
+
+
+def _unavailable(status: int | None, detail: str, subtype: str | None = "success") -> bool:
+    """A failed run that says Claude can't be used right now (as opposed to a problem with this task: max turns, the
+    budget, a prompt the API refuses). By its words only when an API error ended the run (subtype "success" with
+    is_error): the last answer of an agent that ran out of turns may well quote a page's "/login"."""
+    if status in _UNAVAILABLE_STATUS:
+        return True
+    return subtype in (None, "success") and any(h in detail.lower() for h in _AUTH_HINTS + _OUTAGE_HINTS)
 
 
 @dataclass
@@ -96,7 +122,7 @@ def _message_stream(prompt: str, options):
 
 async def _run(prompt: str, options, kind: str) -> ClaudeResult:
     from claude_agent_sdk import ResultMessage
-    from claude_agent_sdk._errors import ResultError
+    from claude_agent_sdk._errors import CLIConnectionError, ProcessError, ResultError
 
     result: ResultMessage | None = None
     texts: list[str] = []
@@ -112,7 +138,17 @@ async def _run(prompt: str, options, kind: str) -> ClaudeResult:
     except ResultError as e:
         # The CLI yields the error ResultMessage and then exits non-zero; we already captured it above.
         if result is None:
+            if _unavailable(e.api_error_status, " ".join([str(e), e.result or "", *e.errors]), e.subtype):
+                raise ClaudeUnavailable(f"Claude unavailable ({kind}): {e}"[:500], utcnow() + UNAVAILABLE_RETRY) from e
             raise ClaudeError(f"Claude {kind} failed: {e}") from e
+    except (CLIConnectionError, ProcessError) as e:  # the CLI didn't start or died (not a result it reported)
+        if result is None:  # dying after its result changes nothing: the work is done
+            raise ClaudeUnavailable(f"Claude Code couldn't run ({kind}): {e}"[:500], utcnow() + UNAVAILABLE_RETRY) from e
+    except Exception as e:
+        if "control request timeout" in str(e).lower():  # the CLI didn't answer its start-up handshake
+            msg = f"Claude Code didn't start ({kind}): {e}"[:500]
+            raise ClaudeUnavailable(msg, utcnow() + UNAVAILABLE_RETRY) from e
+        raise
     return _finish(result, kind, texts, tools, util)
 
 
@@ -148,6 +184,8 @@ def _finish(result, kind: str, texts: list[str], tools: list[str], util: float |
         detail = "; ".join(map(str, result.errors or [])) or (result.result or "")
         if status == 429 or "rate limit" in detail.lower() or "usage limit" in detail.lower():
             raise ClaudeDeferred(f"Claude rate limited: {detail[:200]}", utcnow() + timedelta(minutes=30))
+        if _unavailable(status, detail, result.subtype):
+            raise ClaudeUnavailable(f"Claude unavailable ({kind}): {detail[:300]}", utcnow() + UNAVAILABLE_RETRY)
         raise ClaudeError(f"Claude {kind} failed: {result.subtype} {detail[:300]}", cost_usd=result.total_cost_usd,
                           usage=result.usage, num_turns=result.num_turns)
     usage = result.usage or {}
@@ -220,6 +258,9 @@ def run_claude(
     run = AgentRun(kind=kind, model=model, source_id=source_id, started_at=utcnow(), items=items)
     try:
         res = asyncio.run(_run(prompt, options, kind))
+    except ClaudeUnavailable as e:  # deferred like a usage limit, but it's an error to see on the Usage page
+        _log_run(run, outcome="error", summary=f"{type(e).__name__}: {e}"[:2000])
+        raise
     except ClaudeDeferred as e:
         _log_run(run, outcome="deferred", summary=str(e))
         raise

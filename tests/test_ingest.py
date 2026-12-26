@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import ClassVar
 
+import pytest
 from conftest import FakeRouter
 from sqlalchemy import func, select
 
@@ -255,6 +256,28 @@ def test_old_posting_date_keeps_a_job_out_of_emails(db):
         assert not c.is_evergreen
 
 
+def test_a_board_that_keeps_years_old_ads_listed_closes_them_for_good(db):
+    from datetime import datetime
+
+    sid = _make_source(db, key="fake:old-ads", config={"max_age_days": 120})
+    # "b" has no date on the list: its page gives one (stored on the posting), like itjobscroatia's ads
+    FakeAdapter.drafts = [_draft("a", "Java Developer", posted_at=utcnow() - timedelta(days=10)),
+                          _draft("b", "Python Developer"), _draft("c", "Go Developer", posted_at=datetime(2021, 9, 21))]
+    FakeAdapter.complete = False  # most runs of the board are incremental
+    try:
+        run_source(sid, router=FakeRouter())
+        assert set(_postings(db, sid)) == {"a", "b"}, "an ad dated years ago is never opened"
+        with db.session_scope() as s:
+            s.scalar(select(Posting).where(Posting.source_id == sid, Posting.external_id == "b")).posted_at = datetime(2022, 5, 6)
+        assert run_source(sid, router=FakeRouter()).closed == 1
+        st = run_source(sid, router=FakeRouter())
+        snap = _postings(db, sid)
+        assert snap["a"][0] == "open" and snap["b"][0] == "closed" and snap["b"][3] == 0, "closed, and not reopened"
+        assert st.seen == 3, "old ads still count as listed, so the page doesn't look broken"
+    finally:
+        FakeAdapter.complete = True
+
+
 def test_prefilter_keeps_software_designers_and_cisco():
     assert title_prefilter(".NET programer / projektant")[0], "Croatian software ads say 'projektant' too"
     assert title_prefilter("Oracle projektant / programer")[0]
@@ -268,20 +291,52 @@ def test_prefilter_keeps_software_designers_and_cisco():
 
 
 def test_empty_complete_listing_closes_nothing_unless_the_recipe_allows_it(db):
+    from jobradar.careers.learn import enqueue_repairs
+
     broken = _make_source(db, key="fake:empty", kind="careers")
     confirmed = _make_source(db, key="fake:empty-ok", kind="careers", recipe={"type": "html_css", "allow_empty": True})
-    for sid in (broken, confirmed):
+    ats = _make_source(db, key="fake:empty-ats", kind="ats")
+    for sid in (broken, confirmed, ats):
         FakeAdapter.drafts = [_draft(f"{sid}-{i}", f"Java Developer {i}") for i in range(5)]
         run_source(sid, router=FakeRouter())
     FakeAdapter.drafts = []
-    closed = {broken: 0, confirmed: 0}
-    for _ in range(2):  # the page suddenly lists nothing
-        for sid in (broken, confirmed):
+    closed = {broken: 0, confirmed: 0, ats: 0}
+    for _ in range(5):  # the page suddenly lists nothing, run after run
+        for sid in (broken, confirmed, ats):
             closed[sid] += run_source(sid, router=FakeRouter()).closed
-    assert closed == {broken: 0, confirmed: 5}, "a bot wall or redesign closes nothing; a confirmed empty page does"
+    assert closed == {broken: 0, confirmed: 5, ats: 0}, \
+        "a bot wall or redesign closes nothing, however long it lasts; a confirmed empty page does"
     with db.session_scope() as s:
         assert s.get(Source, broken).health == "degraded", "the recipe agent gets a look"
+        assert s.get(Source, broken).avg_items == 5, "empty reads don't make an empty page look normal"
         assert s.get(Source, confirmed).health == "ok", "no repair session for an empty page the agent confirmed"
+        assert s.get(Source, ats).consecutive_failures == 5
+    enqueue_repairs()
+    with db.session_scope() as s:
+        assert s.scalar(select(LLMTask.id).where(LLMTask.kind == "learn", LLMTask.ref_id == ats)), \
+            "an ATS source reaches the agent after 3 empty reads, as after 3 errors"
+
+
+def test_an_empty_read_is_not_kept_as_the_pages_version(db):
+    """The hash of an llm_extract page that suddenly reads empty (a bot wall) is not kept: the next read of the same
+    wall would pass for "unchanged", the source for healthy, and its jobs stay open unchecked."""
+
+    @register
+    class Hashed(SourceAdapter):
+        name = "fake_hashed"
+        reads: ClassVar[list] = []
+
+        def listing(self, ctx):
+            drafts, h = Hashed.reads.pop(0)
+            return Listing(drafts, complete=True, content_hash=h)
+
+    sid = _make_source(db, key="fake:hashed", adapter="fake_hashed", kind="careers")
+    Hashed.reads = [([_draft(f"h{i}", f"Java Developer {i}") for i in range(5)], "jobs"), ([], "wall")]
+    run_source(sid, router=FakeRouter())
+    run_source(sid, router=FakeRouter())
+    with db.session_scope() as s:
+        src = s.get(Source, sid)
+        assert (src.content_hash, src.health) == ("jobs", "degraded")
 
 
 @register
@@ -384,6 +439,20 @@ def test_retire_source_closes_its_postings(db):
     assert status == {"Java Developer": "open", "Go Developer": "closed"}, "still open where it's listed elsewhere"
 
 
+def test_a_page_found_to_list_no_jobs_closes_its_ads(db):
+    from jobradar.careers.learn import _Session
+
+    sid = _make_source(db, key="fake:gone", kind="careers")
+    FakeAdapter.drafts = [_draft("1", "Java Developer")]
+    run_source(sid, router=FakeRouter())
+    _Session(sid, FakeRouter(), max_fetches=1).mark_no_jobs_page("the careers page now only asks for CVs by email")
+    with db.session_scope() as s:
+        src = s.get(Source, sid)
+        assert (src.enabled, src.health) == (False, "no_jobs_page")
+        assert s.scalar(select(Posting.status)) == "closed"
+        assert s.scalar(select(JobCluster.status)) == "closed"
+
+
 def test_a_real_title_is_not_undone_by_the_next_slug_listing(db):
     sid = _make_source(db, key="fake:slug", kind="careers")
     FakeAdapter.drafts = [_draft("j1", "java-developer-mz")]
@@ -393,6 +462,28 @@ def test_a_real_title_is_not_undone_by_the_next_slug_listing(db):
     run_source(sid, router=FakeRouter())  # the list still only knows the slug
     with db.session_scope() as s:
         assert s.scalar(select(Posting).where(Posting.source_id == sid)).title == "Java Developer (m/ž)"
+
+
+def test_a_renamed_ad_renames_its_job_and_a_new_role_is_judged_again(db):
+    sid = _make_source(db, key="fake:rename")
+    FakeAdapter.drafts = [_draft("1", "Java Developer"), _draft("2", "Global Controls Engineer"),
+                          _draft("3", "Viši specijalist sustava (m/ž)")]
+    run_source(sid, router=FakeRouter())
+    with db.session_scope() as s:
+        s.execute(LLMTask.__table__.delete())
+        for c in s.scalars(select(JobCluster)):
+            c.triage_score = 6
+    FakeAdapter.drafts = [_draft("1", "Java & Spring Boot Developer"), _draft("2", "Senior Python Developer"),
+                          _draft("3", "visi specijalist sustava")]
+    run_source(sid, router=FakeRouter())
+    with db.session_scope() as s:
+        jobs = {c.title: c for c in s.scalars(select(JobCluster))}
+        assert set(jobs) == {"Java & Spring Boot Developer", "Senior Python Developer", "Viši specijalist sustava (m/ž)"}, \
+            "each job follows its renamed ad, but not a rougher spelling of its title"
+        assert jobs["Java & Spring Boot Developer"].triage_score == 6, "the same role keeps its judgment"
+        python = jobs["Senior Python Developer"]
+        assert (python.triage_score, python.prefilter_pass) == (None, True), "another role is judged again"
+        assert s.scalars(select(LLMTask.ref_id)).all() == [python.id]
 
 
 @register
@@ -502,15 +593,112 @@ def test_different_jobs_at_one_company_stay_apart(db):
 
 
 def test_a_careers_page_apply_link_does_not_make_jobs_one(db):
+    """A careers page every job links to (Solvd's /karriere) joins nothing, and a link that looks like one job's joins
+    only under titles that agree: Erste sent its "Business Developer" and its "Cloud inženjer" to
+    local.erstebank.hr/app/human-resources. An agency's ad linking to the job's own page joins it."""
     s1 = _make_source(db, key="fake:solvd")
+    erste = "https://local.erstebank.hr/app/human-resources"
     FakeAdapter.drafts = [_draft("1", "DevOps Engineer", apply_url="solvd-solutions.com/karriere"),
                           _draft("2", "Information Security Specialist", apply_url="solvd-solutions.com/karriere"),
-                          _draft("3", "Data Engineer", apply_url="https://jobs.acme.hr/apply/123"),
-                          _draft("4", "Podatkovni inženjer", apply_url="https://jobs.acme.hr/apply/123")]
+                          _draft("3", "Business Developer", company="Erste", apply_url=erste),
+                          _draft("4", "Cloud inženjer", company="Erste", apply_url=erste),
+                          _draft("5", "Data Engineer", apply_url="https://jobs.acme.hr/apply/123")]
     run_source(s1, router=FakeRouter())
+    s2 = _make_source(db, key="fake:agency")
+    FakeAdapter.drafts = [_draft("6", "Data Engineer (m/f)", company="Agencija Kadar",
+                                 apply_url="jobs.acme.hr/apply/123")]
+    run_source(s2, router=FakeRouter())
     with db.session_scope() as s:
         jobs = {ext: cid for ext, cid in s.execute(select(Posting.external_id, Posting.cluster_id))}
-    assert jobs["1"] != jobs["2"] and jobs["3"] == jobs["4"]
+    assert jobs["1"] != jobs["2"] and jobs["3"] != jobs["4"]
+    assert jobs["5"] == jobs["6"], "the job's own page, under another employer's name and written without https://"
+
+
+def test_a_link_with_a_stray_bracket_breaks_nothing(db):
+    """MojPosao printed an employer's website as "http://www.firma.hr]", which urlsplit refuses. Until 2026-12-25 such
+    a link stopped the run that read it, and once stored, the clustering of later postings with an apply link."""
+    sid = _make_source(db, key="fake:bracket")
+    FakeAdapter.drafts = [_draft("1", "Java Developer", company="Firma", company_url="http://www.firma.hr]",
+                                 apply_url="http://www.firma.hr]/posao/1")]
+    assert run_source(sid, router=FakeRouter()).new == 1
+    other = _make_source(db, key="fake:bracket-2")
+    FakeAdapter.drafts = [_draft("2", "Python Developer", company="Druga", apply_url="https://druga.hr/posao/2")]
+    assert run_source(other, router=FakeRouter()).new == 1
+    with db.session_scope() as s:
+        assert s.scalar(select(Company.domain).where(Company.norm_name == "firma")) == "firma.hr"
+        assert s.scalar(select(func.count()).select_from(Posting).where(Posting.cluster_id.is_(None))) == 0
+
+
+class _Died(BaseException):
+    """The task's time limit or a reboot, mid-run: nothing in run_source catches it."""
+
+
+def test_postings_of_a_run_that_died_become_jobs_on_the_next_run(db):
+    """Postings stored by a run that died before its last phase come back as seen, not new: until 2026-12-25 nothing
+    made them jobs, so they were never triaged or emailed."""
+
+    @register
+    class Dies(SourceAdapter):
+        name = "fake_dies"
+        has_details = True
+        die: ClassVar[bool] = True
+
+        def listing(self, ctx):
+            return Listing([_draft("d1", "Python Backend Developer")], complete=True)
+
+        def detail(self, ctx, draft):
+            if Dies.die:
+                raise _Died
+            return draft
+
+    sid = _make_source(db, key="fake:dies", adapter="fake_dies")
+    with pytest.raises(_Died):
+        run_source(sid, router=FakeRouter())
+    with db.session_scope() as s:
+        assert s.scalar(select(Posting.cluster_id).where(Posting.source_id == sid)) is None, "stored, but no job"
+    Dies.die = False
+    run_source(sid, router=FakeRouter())
+    with db.session_scope() as s:
+        cid = s.scalar(select(Posting.cluster_id).where(Posting.source_id == sid))
+        assert cid is not None
+        assert s.scalar(select(LLMTask.kind).where(LLMTask.ref_id == cid)) == "triage"
+
+
+def test_a_boards_copy_joins_the_ad_it_links_to(db):
+    """cybersecurityjobsite copies ads from company sites, names the employer its own way and links to the
+    original: one job either way round. A link several jobs share, or a copy titled differently, joins nothing."""
+    site, board = _make_source(db, key="fake:site", kind="careers"), _make_source(db, key="fake:csj")
+    aircash = "https://aircash.talentlyft.com/jobs/cyber-security-expert-mf-cmKe"
+    epam = "https://careers.epam.com/en/vacancy/lead-security-engineer-blt7a7e824e72cb12ea_en"
+    shared = "https://www.acme.hr/hr/karijere/otvoreni-natjecaji"  # every Acme job's address, told apart by #fragment
+    data = "https://jobs.acme.hr/job/77"
+
+    def ad(ext, url, title, company):
+        return PostingDraft(external_id=ext, url=url, title=title, company_name=company, country="Croatia")
+
+    FakeAdapter.drafts = [ad("aircash", aircash, "CYBER SECURITY EXPERT (M/F)", "Aircash"),
+                          ad("java", shared + "#/jobs/1", "Java Developer", "Acme"),
+                          ad("python", shared + "#/jobs/2", "Python Developer", "Acme"),
+                          ad("data", data, "Data Engineer", "Acme")]
+    run_source(site, router=FakeRouter())
+    FakeAdapter.drafts = [_draft("c-aircash", "Cyber Security Expert (m/f)", company="Aircash.eu", apply_url=aircash),
+                          _draft("c-epam", "Lead Security Engineer", company="EPAM", apply_url=epam),
+                          # (not "Acme Group": a longer form of the employer's name joins by name, see dedup.name_variant)
+                          _draft("c-java", "Java Developer", company="ACM Engineering", apply_url=shared + "#/jobs/1"),
+                          _draft("c-data", "Backend Developer", company="Acme Group", apply_url=data)]
+    run_source(board, router=FakeRouter())
+    FakeAdapter.drafts = [ad("epam", epam, "Lead Security Engineer", "EPAM Systems d.o.o. Croatia")]  # found later
+    FakeAdapter.complete = False  # keep the first run's postings open
+    try:
+        run_source(site, router=FakeRouter())
+    finally:
+        FakeAdapter.complete = True
+    with db.session_scope() as s:
+        jobs = {ext: cid for ext, cid in s.execute(select(Posting.external_id, Posting.cluster_id))}
+    assert jobs["c-aircash"] == jobs["aircash"], "the copy links to the original"
+    assert jobs["epam"] == jobs["c-epam"], "the original, found after its copy, joins it"
+    assert jobs["c-java"] not in (jobs["java"], jobs["python"]), "that page is every Acme job's"
+    assert jobs["c-data"] != jobs["data"], "a Backend Developer is not the Data Engineer"
 
 
 def test_a_job_first_seen_abroad_is_judged_again_when_a_croatian_copy_joins(db):
@@ -530,3 +718,32 @@ def test_a_job_first_seen_abroad_is_judged_again_when_a_croatian_copy_joins(db):
         assert s.scalar(select(func.count()).select_from(JobCluster)) == 1
         assert c.prefilter_pass and best.external_id == "hr", "Claude reads the Croatian copy"
     assert st.queued_triage == 1
+
+
+def test_a_job_abroad_and_a_croatian_job_holding_its_words_stay_two_jobs(db):
+    """EPAM's worldwide list had "Senior Python Engineer with AI" in Lviv. Its Croatian list's "Senior AI Solutions
+    Engineer with Python" holds all of that title's words, but it's another job in another country: it joined the
+    Ukrainian one and went by its title. One title spelled alike in two countries is still one job (Elixirr, above)."""
+    sid = _make_source(db, key="fake:epam", kind="careers")
+
+    def abroad(ext, title, location, country):
+        return PostingDraft(external_id=ext, url=f"https://x/{ext}", title=title, company_name="EPAM",
+                            location=location, country=country)
+
+    FakeAdapter.drafts = [abroad("ua", "Senior Python Engineer with AI", "Remote in Ukraine: Lviv", "Ukraine"),
+                          _draft("zg", "DevOps Engineer", company="EPAM", location="Zagreb")]
+    run_source(sid, router=FakeRouter())
+    with db.session_scope() as s:  # the Croatian list came days later (not listed apart in one run)
+        for p in s.scalars(select(Posting)):
+            p.last_seen_at -= timedelta(days=2)
+    FakeAdapter.drafts = [_draft("hr", "Senior AI Solutions Engineer with Python", company="EPAM", city=None,
+                                 location="Office, Croatia"),
+                          abroad("ua2", "Data DevOps Engineer with Azure, Databricks [Senior/Lead]", "Remote in Ukraine",
+                                 "Ukraine"),
+                          abroad("us", "Senior Python Engineer with AI", "USA", "USA")]
+    run_source(sid, router=FakeRouter())
+    with db.session_scope() as s:
+        jobs = {ext: cid for ext, cid in s.execute(select(Posting.external_id, Posting.cluster_id))}
+    assert jobs["hr"] != jobs["ua"], "the Croatian job is not the Lviv one"
+    assert jobs["ua2"] != jobs["zg"], "nor is the Ukrainian DevOps job the Zagreb one"
+    assert jobs["us"] == jobs["ua"], "the same title abroad twice"

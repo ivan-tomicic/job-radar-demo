@@ -39,6 +39,9 @@
       <a href="/sources" class="{{ 'on' if nav == 'sources' }}" title="Sources">{{ icon("rss") }}<span class="label">Sources</span>
         {%- if nav_counts.attention %}<span class="count warn" title="Sources that need attention">{{ nav_counts.attention }}</span>{% endif %}</a>
       <a href="/usage" class="{{ 'on' if nav == 'usage' }}" title="Usage">{{ icon("gauge") }}<span class="label">Usage</span></a>
+      {%- for item in nav_extra or [] %}{# pages that optional modules add (web.app's create_app) #}
+      <a href="{{ item.href }}" class="{{ 'on' if nav == item.nav }}" title="{{ item.label }}">{{ icon(item.icon) }}<span class="label">{{ item.label }}</span></a>
+      {%- endfor %}
     </nav>
     <div class="sidebar-foot">
       <div class="profile">

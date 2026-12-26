@@ -6,11 +6,10 @@ import html as htmllib
 import json
 import re
 from typing import Any
-from urllib.parse import urljoin
 
 from jobradar.geo import detect_city, detect_country, detect_remote
 from jobradar.sources.base import PostingDraft
-from jobradar.util import canonical_url, html_to_text, parse_dt, sha
+from jobradar.util import canonical_url, html_to_text, join_url, parse_dt, sha
 
 _LD_RE = re.compile(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.S | re.I)
 
@@ -64,14 +63,23 @@ def _location_text(loc: Any) -> str:
     return " / ".join(dict.fromkeys(parts))
 
 
-def draft_from_jobposting(o: dict, page_url: str, company_fallback: str | None = None) -> PostingDraft:
-    url = urljoin(page_url, o.get("url") or page_url)
-    ident = o.get("identifier")
-    ext = None
+_NO_ID = {"null", "none", "n/a", "na", "undefined", "nan", "0"}
+
+
+def _identifier(ident: Any) -> str | None:
+    """The job's own identifier; None for a placeholder (Acronis gave all 45 jobs "~", so they were stored as one)."""
     if isinstance(ident, dict):
-        ext = ident.get("value") or ident.get("@id")
-    elif isinstance(ident, (str, int)):
-        ext = str(ident)
+        ident = ident.get("value") or ident.get("@id")
+    if not isinstance(ident, (str, int)) or isinstance(ident, bool):
+        return None
+    s = str(ident).strip()
+    return s if re.search(r"[A-Za-z0-9]", s) and s.lower() not in _NO_ID else None
+
+
+def draft_from_jobposting(o: dict, page_url: str, company_fallback: str | None = None) -> PostingDraft:
+    own = o.get("url")
+    url = (join_url(page_url, own) if isinstance(own, str) and own else None) or page_url  # a typo'd url: the page's
+    ext = _identifier(o.get("identifier"))
     title = htmllib.unescape(str(o.get("title") or "")).strip()
     org = o.get("hiringOrganization")
     company = org.get("name") if isinstance(org, dict) else (org if isinstance(org, str) else None)

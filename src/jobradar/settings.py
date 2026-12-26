@@ -290,12 +290,16 @@ def _read_yaml(path: Path) -> dict:
     return data
 
 
-@lru_cache
-def env() -> EnvSettings:
+def env_file() -> Path:
     import os
 
     # JOBRADAR_ENV_FILE lets tests (and alternate setups) point away from the real .env.
-    return EnvSettings(_env_file=os.environ.get("JOBRADAR_ENV_FILE", ".env"))
+    return Path(os.environ.get("JOBRADAR_ENV_FILE", ".env"))
+
+
+@lru_cache
+def env() -> EnvSettings:
+    return EnvSettings(_env_file=env_file())
 
 
 @lru_cache

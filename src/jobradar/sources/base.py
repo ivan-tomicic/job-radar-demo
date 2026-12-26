@@ -42,6 +42,9 @@ class PostingDraft:
     # Only says "this already-stored posting is still listed" (e.g. a link whose page wasn't fetched again): it keeps
     # the posting open but must not overwrite what was stored from the full page (title, location, country...).
     stub: bool = False
+    # The list named no place, so the country is Croatia by assumption: it must not replace the place a posting
+    # already knows (from the job's own page, or an earlier read).
+    country_assumed: bool = False
 
 
 @dataclass
@@ -51,7 +54,8 @@ class Listing:
     # close postings that disappeared; incremental listings (e.g. "posted in the last 24h") may not.
     complete: bool = False
     notes: list[str] = field(default_factory=list)
-    # llm_extract recipes: the page didn't change since last run → keep every open posting as-is, close nothing.
+    # llm_extract recipes: the page didn't change since last run → what it listed then is still listed, and a posting
+    # already missing from it is missing again (one more miss towards closing).
     unchanged: bool = False
     content_hash: str | None = None
     # The executor learned something about the recipe (e.g. "this page needs rendering"): merged into Source.recipe.
@@ -68,6 +72,9 @@ class RunContext:
     source_id: int | None = None
     config: dict[str, Any] = field(default_factory=dict)
     known_ids: set[str] = field(default_factory=set)
+    # The source's open postings, external id -> title: a careers page read by a model words a title differently from
+    # run to run, and a new id with a known title is still that job (careers.executor.settle_ids).
+    open_titles: dict[str, str] = field(default_factory=dict)
     priority: int = 50
     baseline: bool = False  # first ever run of the source: enumerate deeper
     full_listing: bool = False  # caller wants a complete enumeration this run (closing detection)
@@ -91,6 +98,9 @@ class SourceAdapter:
     name: ClassVar[str] = ""
     # Whether detail pages add something worth a request (descriptions etc.)
     has_details: ClassVar[bool] = False
+    # An incremental source whose listing never says that a job closed (LinkedIn lists the last day's jobs): open
+    # postings it hasn't listed for a while get their page checked by still_open (ingest._recheck_candidates).
+    rechecks_open: ClassVar[bool] = False
 
     def listing(self, ctx: RunContext) -> Listing:  # pragma: no cover - interface
         raise NotImplementedError
@@ -100,6 +110,10 @@ class SourceAdapter:
 
     def detail(self, ctx: RunContext, draft: PostingDraft) -> PostingDraft:
         return draft
+
+    def still_open(self, ctx: RunContext, draft: PostingDraft) -> bool | None:
+        """Whether the posting's own page still takes applications; None when the page doesn't say."""
+        return None
 
 
 ADAPTERS: dict[str, type[SourceAdapter]] = {}

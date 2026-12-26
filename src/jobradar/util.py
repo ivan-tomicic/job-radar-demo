@@ -7,7 +7,7 @@ import html
 import re
 import unicodedata
 from datetime import UTC, datetime
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import SplitResult, parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 
 def utcnow() -> datetime:
@@ -109,7 +109,8 @@ def html_to_text(fragment: str | None) -> str:
         return ""
     from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
-    s = re.sub(r"(?i)<br\s*/?>", "\n", fragment)
+    s = re.sub(r"(?is)<(style|script)\b[^>]*>.*?</\1\s*>", "\n", fragment)  # an ad's CSS and code: nothing to read
+    s = re.sub(r"(?i)<br\s*/?>", "\n", s)
     s = re.sub(r"(?i)</(p|div|li|h[1-6]|tr|ul|ol|section|article)>", "\n", s)
     s = re.sub(r"(?i)<li[^>]*>", "\n• ", s)
     s = re.sub(r"(?i)(<(?:p|div|h[1-6]|tr|ul|ol|section|article)(?:\s[^>]*)?>)", r"\n\1", s)
@@ -117,7 +118,11 @@ def html_to_text(fragment: str | None) -> str:
     text = tree.text(separator=" ") if tree.body is None else tree.body.text(separator=" ")
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in text.split("\n")]
     out: list[str] = []
-    for ln in lines:
+    for i, ln in enumerate(lines):
+        if ln == "•":  # a list item whose text starts on the next line (<li><p>…), or one with none (an image)
+            if i + 1 < len(lines) and lines[i + 1] and not lines[i + 1].startswith("•"):
+                lines[i + 1] = f"• {lines[i + 1]}"
+            continue
         if ln or (out and out[-1]):
             out.append(ln)
     return clean_text("\n".join(out))
@@ -129,9 +134,34 @@ _TRACKING_PARAMS = {
 }
 
 
+def join_url(base: str, href: str) -> str | None:
+    """`href` resolved against `base`, or None when it can't be: a page's typo like "http://example.hr]" must not
+    stop the whole page from being read (urljoin raises ValueError on it)."""
+    try:
+        return urljoin(base, href)
+    except ValueError:
+        return None
+
+
+def split_url(url: str) -> SplitResult | None:
+    """urlsplit, or None for a link it can't read. A typo like "http://example.hr]" (an employer's link on MojPosao, a
+    company's website) makes urlsplit raise ValueError; without the stray bracket it reads as the address meant."""
+    try:
+        return urlsplit(url)
+    except ValueError:
+        pass
+    try:
+        return urlsplit(url.replace("[", "").replace("]", ""))
+    except ValueError:
+        return None
+
+
 def canonical_url(url: str) -> str:
-    """Strip tracking params and fragments so the same posting maps to one key."""
-    parts = urlsplit(url.strip())
+    """Strip tracking params and fragments so the same posting maps to one key. Never raises: until 2026-12-25 one
+    stored link with a stray bracket could make the clustering of later postings raise, on any source."""
+    parts = split_url(url.strip())
+    if parts is None:  # unreadable even without stray brackets: compared as written
+        return url.strip()
     query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=False) if k.lower() not in _TRACKING_PARAMS]
     path = parts.path.rstrip("/") or "/"
     return urlunsplit((parts.scheme.lower() or "https", parts.netloc.lower(), path, urlencode(query), ""))
@@ -140,6 +170,8 @@ def canonical_url(url: str) -> str:
 def domain_of(url: str | None) -> str | None:
     if not url:
         return None
-    netloc = urlsplit(url if "//" in url else "https://" + url).netloc.lower()
-    netloc = netloc.split("@")[-1].split(":")[0]
+    parts = split_url(url if "//" in url else "https://" + url)
+    if parts is None:
+        return None
+    netloc = parts.netloc.lower().split("@")[-1].split(":")[0]
     return netloc[4:] if netloc.startswith("www.") else netloc or None

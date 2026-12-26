@@ -6,9 +6,10 @@ Typical careers pages go from 200-400 KB to 15-40 KB, which keeps agent sessions
 from __future__ import annotations
 
 import re
-from urllib.parse import urljoin
 
 from selectolax.lexbor import LexborHTMLParser
+
+from jobradar.util import join_url
 
 KEEP_SCRIPT_TYPES = ("application/ld+json", "application/json")
 _API_RE = re.compile(r"""["'`](https?://[^"'`\s]{6,200}|/[a-zA-Z0-9_\-/]*(?:api|graphql|jobs?|careers?|positions?|openings?|vacanc|karijer|posao|oglasi)[a-zA-Z0-9_\-/.?=&{}$]*)["'`]""", re.I)
@@ -21,7 +22,8 @@ def clean_html(html: str, base_url: str = "", *, max_embedded: int = 3000) -> di
     for s in tree.css("script"):
         src = s.attributes.get("src")
         if src:
-            script_srcs.append(urljoin(base_url, src))
+            if (url := join_url(base_url, src)) is not None:
+                script_srcs.append(url)
             s.decompose()
             continue
         typ = (s.attributes.get("type") or "").lower()
@@ -60,8 +62,8 @@ def links(html: str, base_url: str, contains: str | None = None, limit: int = 15
     tree = LexborHTMLParser(html)
     out: dict[str, str] = {}
     for a in tree.css("a[href]"):
-        href = urljoin(base_url, a.attributes.get("href") or "")
-        if href.startswith(("mailto:", "tel:", "javascript:")):
+        href = join_url(base_url, a.attributes.get("href") or "")
+        if href is None or href.startswith(("mailto:", "tel:", "javascript:")):
             continue
         text = re.sub(r"\s+", " ", a.text(separator=" ")).strip()
         if contains and contains.lower() not in (href + " " + text).lower():

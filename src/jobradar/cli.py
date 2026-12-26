@@ -13,7 +13,7 @@ from rich.logging import RichHandler
 from rich.table import Table
 
 app = typer.Typer(help="Job Radar — personal job-post radar for the Croatian IT market.", no_args_is_help=True)
-dev_app = typer.Typer(help="Developer utilities (fixtures, raw fetches).", no_args_is_help=True)
+dev_app = typer.Typer(help="Developer utilities (fixtures, raw fetches, one-off backfills).", no_args_is_help=True)
 profile_app = typer.Typer(help="Your candidate profile (CV + preferences).", no_args_is_help=True)
 app.add_typer(dev_app, name="dev")
 app.add_typer(profile_app, name="profile")
@@ -161,7 +161,8 @@ def claude_cmd(
     from jobradar.pipeline.llm_queue import drain, pending_count
 
     console.print(drain(max_triage_batches=triage_batches, max_rating_batches=rating_batches))
-    console.print(f"pending: triage {pending_count('triage')}, rating {pending_count('rating')}")
+    console.print(f"pending: triage {pending_count('triage')}, re-triage {pending_count('retriage')}, "
+                  f"rating {pending_count('rating')}")
 
 
 @app.command()
@@ -568,6 +569,55 @@ def dev_fetch(
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(res.text, encoding="utf-8")
         console.print(f"saved → {out}")
+
+
+def _duration(seconds: float) -> str:
+    m, s = divmod(int(seconds), 60)
+    return f"{m // 60}h{m % 60:02d}m" if m >= 60 else f"{m}m{s:02d}s"
+
+
+@dev_app.command("label-roles")
+def dev_label_roles(
+    batch: int = typer.Option(40, help="Jobs per Haiku call"),
+    limit: int = typer.Option(None, help="Label at most this many jobs"),
+) -> None:
+    """Name the kind of work (backend, data, DevOps, ...) of open IT jobs triaged before triage named it, for the
+    market page's role mix. Haiku, a few cents per hundred jobs; prints a progress line per call. Re-run to continue."""
+    import time
+    from datetime import datetime
+
+    from jobradar.pipeline.llm_queue import label_roles
+
+    t0 = time.monotonic()
+
+    def progress(done: int, total: int, labelled: int) -> None:
+        elapsed = time.monotonic() - t0
+        rate = done / elapsed if elapsed else 0.0
+        eta = (total - done) / rate if rate else 0.0
+        print(f"{datetime.now():%Y-%m-%d %H:%M:%S}  [{done}/{total}] {100 * done / total:.1f}%  elapsed "
+              f"{_duration(elapsed)}  {rate:.2f} jobs/s  ETA {_duration(eta)}  labelled {labelled}", flush=True)
+
+    print(f"{datetime.now():%Y-%m-%d %H:%M:%S}  labelling roles, {batch} jobs a call", flush=True)
+    out = label_roles(batch_size=batch, limit=limit, progress=progress)
+    print(f"{datetime.now():%Y-%m-%d %H:%M:%S}  done in {_duration(time.monotonic() - t0)}: {out}", flush=True)
+
+
+@dev_app.command("retriage")
+def dev_retriage(
+    longer_than: int = typer.Option(0, help="Only jobs whose ad is longer than this many characters"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Count them, queue nothing"),
+) -> None:
+    """Triage again the open IT jobs last triaged with an older triage prompt, e.g. after it was changed to read
+    more of the ad. Queues them only: the tick's triage takes them after new jobs, keeping part of the day's
+    allowance for those. Jobs already rated keep their rating. Run it again with --dry-run to see how many are
+    still waiting ("already queued")."""
+    from jobradar.pipeline.llm_queue import TRIAGE_PROMPT_VERSION, queue_retriage
+
+    out = queue_retriage(longer_than=longer_than, dry_run=dry_run)
+    verb = "would queue" if dry_run else "queued"
+    console.print(f"{verb} {out['queued']} jobs to triage again with prompt {TRIAGE_PROMPT_VERSION}; "
+                  f"{out['short_ad']} with an ad of {longer_than} characters or less left as they are, "
+                  f"{out['already_queued']} already queued")
 
 
 if __name__ == "__main__":  # pragma: no cover

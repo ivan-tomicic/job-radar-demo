@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from jobradar.agent.prompts import METRICS
 from jobradar.db.models import AppState, CoverLetter, Evaluation, JobCluster, LLMTask, Notification, Posting, Source
 from jobradar.db.session import session_scope
+from jobradar.market import COMPANY_SITES, channel_name
 from jobradar.settings import config, data_dir, env, load_profile
 from jobradar.util import parse_dt, utcnow
 
@@ -59,6 +60,27 @@ def set_state(s: Session, key: str, value: dict) -> None:
 # ------------------------------------------------------------------ rendering
 
 
+def _company_site(s: Session, postings: list[Posting], best: Posting | None) -> dict[str, Any] | None:
+    """The job's ad on the company's own website (its careers page or ATS board) and where else the job is posted,
+    for emails to mark: far fewer job seekers watch company sites than LinkedIn. None if it isn't on one."""
+    live = [p for p in postings if p.status == "open"] or postings
+    on_site, elsewhere = [], set()
+    for p in live:
+        if (src := s.get(Source, p.source_id)) is None:
+            continue
+        if (name := channel_name(src.kind, src.adapter)) == COMPANY_SITES:
+            on_site.append(p)
+        else:
+            elsewhere.add(name)
+    if not on_site:
+        return None
+    ad = next((p for p in on_site if best is not None and p.id == best.id), on_site[0])
+    also = sorted(elsewhere)
+    return {"url": ad.url, "also_on": also, "only": not also,
+            "label": "On the company's website" if also else "Only on the company's website",
+            "note": f"also on {', '.join(also)}" if also else "not seen on LinkedIn or job boards"}
+
+
 def job_card(s: Session, cluster: JobCluster) -> dict[str, Any]:
     ev = s.scalar(select(Evaluation).where(Evaluation.cluster_id == cluster.id).order_by(Evaluation.id.desc()))
     postings = s.scalars(select(Posting).where(Posting.cluster_id == cluster.id)).all()
@@ -90,6 +112,7 @@ def job_card(s: Session, cluster: JobCluster) -> dict[str, Any]:
         "red_flags": ev.red_flags if ev else [],
         "metrics": [{"label": METRIC_LABELS[m], "score": scores.get(m)} for m in METRICS],
         "places": places,
+        "company_site": _company_site(s, postings, best),
         "reposted": cluster.reposted,
         "ui_url": f"{env().base_url.rstrip('/')}/jobs/{cluster.id}",
     }
@@ -99,11 +122,19 @@ def render(template: str, **ctx: Any) -> str:
     return _jinja.get_template(template).render(**ctx, base_url=env().base_url.rstrip("/"))
 
 
+def _named(c: dict) -> str:
+    """A job as a subject line names it, marked 🏢 when it's on the company's own website."""
+    return f"{'🏢 ' if c.get('company_site') else ''}{c['title']} @ {c['company']} ({c['overall']})"
+
+
 def to_text(cards: list[dict], intro: str) -> str:
     lines = [intro, ""]
     for c in cards:
         tag = " (already open)" if c.get("already_open") else ""
         lines.append(f"{c['overall'] or '-'} | {c['title']} — {c['company']} ({c['location'] or '?'}) [{c['verdict'] or '?'}]{tag}")
+        if site := c.get("company_site"):
+            label = site["label"].upper() if site["only"] else site["label"]
+            lines.append(f"   🏢 {label} ({site['note']}): {site['url']}")
         if c["summary"]:
             lines.append(f"   {c['summary']}")
         if c["url"]:
@@ -127,9 +158,21 @@ class Attachment:
     mime: str  # e.g. application/pdf, text/plain
 
 
+def _mailable(s: str) -> str:
+    """Text UTF-8 can encode: a lone surrogate (half an emoji from a JSON "\\ud83d", in a job's text or a
+    message) would make building, saving or logging the email raise."""
+    return s.encode("utf-8", "replace").decode("utf-8")
+
+
 def send_email(subject: str, html: str, text: str, *, kind: str, cluster_ids: list[int] | None = None,
                attachments: list[Attachment] | None = None) -> str:
     """Send (or save to outbox). Returns the notification status: sent | skipped | failed."""
+    # One line: a header with a line break is refused (ValueError), and a job title can hold one ("Job Title: \n\n
+    # Engineering Intern" from a careers page): its instant alert would raise, outside the SMTP try, on every tick.
+    subject = " ".join(_mailable(subject).split())
+    html, text = _mailable(html), _mailable(text)
+    attachments = [Attachment(a.filename, _mailable(a.data) if isinstance(a.data, str) else a.data, a.mime)
+                   for a in attachments or []]
     e = env()
     status, error = "sent", None
     if not (e.smtp_host and e.smtp_from and e.alert_email_to):
@@ -147,19 +190,19 @@ def send_email(subject: str, html: str, text: str, *, kind: str, cluster_ids: li
         status, error = "skipped", f"SMTP not configured; saved to {path}"
         log.info("email (%s) saved to outbox: %s", kind, path)
     else:
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = e.smtp_from
-        msg["To"] = e.alert_email_to
-        msg.set_content(text)
-        msg.add_alternative(html, subtype="html")
-        for a in attachments or []:
-            maintype, subtype = a.mime.split("/", 1)
-            if isinstance(a.data, str):
-                msg.add_attachment(a.data, subtype=subtype, charset="utf-8", filename=a.filename)
-            else:
-                msg.add_attachment(a.data, maintype=maintype, subtype=subtype, filename=a.filename)
         try:
+            msg = EmailMessage()
+            msg["Subject"] = subject
+            msg["From"] = e.smtp_from
+            msg["To"] = e.alert_email_to
+            msg.set_content(text)
+            msg.add_alternative(html, subtype="html")
+            for a in attachments:
+                maintype, subtype = a.mime.split("/", 1)
+                if isinstance(a.data, str):
+                    msg.add_attachment(a.data, subtype=subtype, charset="utf-8", filename=a.filename)
+                else:
+                    msg.add_attachment(a.data, maintype=maintype, subtype=subtype, filename=a.filename)
             ctx = ssl.create_default_context()
             if e.smtp_starttls:
                 with smtplib.SMTP(e.smtp_host, e.smtp_port, timeout=30) as smtp:
@@ -172,7 +215,7 @@ def send_email(subject: str, html: str, text: str, *, kind: str, cluster_ids: li
                     if e.smtp_user:
                         smtp.login(e.smtp_user, e.smtp_password or "")
                     smtp.send_message(msg)
-        except (smtplib.SMTPException, OSError) as ex:
+        except (smtplib.SMTPException, OSError, ValueError) as ex:  # ValueError: an email that can't be built
             status, error = "failed", f"{type(ex).__name__}: {ex}"
             log.error("email (%s) failed: %s", kind, error)
     with session_scope() as s:
@@ -243,8 +286,8 @@ def send_instant_alerts() -> int:
         cards = _with_letters(s, [job_card(s, c) for c in clusters])
         ids = [c.id for c in clusters]
     top = cards[0]
-    subject = (f"[Job Radar] {top['title']} @ {top['company']} ({top['overall']})" if len(cards) == 1
-               else f"[Job Radar] {len(cards)} new strong matches — {top['title']} @ {top['company']} ({top['overall']})")
+    subject = (f"[Job Radar] {_named(top)}" if len(cards) == 1
+               else f"[Job Radar] {len(cards)} new strong matches — {_named(top)}")
     intro = _intro("These just appeared and fit you well.", cards)
     html = render("email/jobs.html", heading="New strong matches", intro=intro, cards=cards)
     status = send_email(subject, html, to_text(cards, "New strong matches"), kind="instant", cluster_ids=ids,
@@ -276,7 +319,7 @@ def send_letter_emails(limit: int = 10) -> int:
             cards.append(card)
     sent = 0
     for card in cards:
-        subject = f"[Job Radar] Cover letter: {card['title']} @ {card['company']} ({card['overall']})"
+        subject = f"[Job Radar] Cover letter: {_named(card)}"
         intro = ("A cover letter for this job, in English: the email version is below, the PDF version is attached. "
                  "Every claim was checked against your CV.")
         html = render("email/jobs.html", heading="Cover letter", intro=intro, cards=[card])

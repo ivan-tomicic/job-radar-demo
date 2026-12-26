@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_macros.html" import icon, ring, verdict, select %}
+{% extends "base.html" %}{% from "_macros.html" import icon, ring, verdict, select, company_site %}
 {% block title %}Jobs · Job Radar{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -64,6 +64,7 @@
     <article class="card job {{ 'dim' if c.user_status in ('hidden', 'rejected') }}">
       {{ ring(c.overall, c.triage) }}
       <div class="grow">
+        {% if c.company_site %}{{ company_site(c.company_site) }}{% endif %}
         <a class="job-title" href="/jobs/{{ c.id }}">{{ c.title }}</a>
         <div class="meta">
           <span class="company">{{ c.company }}</span>
@@ -79,6 +80,7 @@
           {% else %}<span class="badge accent" title="First seen {{ c.first_seen|local }}">{{ icon("sparkles") }}New · {{ c.first_seen|ago }}</span>{% endif %}
           {% if c.reposted %}<span class="badge info">{{ icon("repeat") }}Reposted</span>{% endif %}
           {% if c.evergreen %}<span class="badge outline" title="Posted all year round">Evergreen</span>{% endif %}
+          {% if c.ad_closed %}<span class="badge warn" title="No longer listed anywhere Job Radar reads; kept here while your application is open">Ad closed</span>{% endif %}
           {% if c.places %}<span class="via lift">via {% for p in c.places|unique(attribute='name') %}<a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.name }}</a>{% endfor %}</span>{% endif %}
         </div>
       </div>

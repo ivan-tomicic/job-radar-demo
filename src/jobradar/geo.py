@@ -18,6 +18,8 @@ HR_CITIES = {
     "dugo selo": "Dugo Selo", "ivanic-grad": "Ivanić-Grad", "nova gradiska": "Nova Gradiška", "rugvica": "Rugvica",
     "donji stupnik": "Donji Stupnik", "jastrebarsko": "Jastrebarsko", "umag": "Umag", "opatija": "Opatija",
     "krapina": "Krapina", "nasice": "Našice", "dakovo": "Đakovo", "sinj": "Sinj", "metkovic": "Metković",
+    "labin": "Labin", "pazin": "Pazin", "lipik": "Lipik", "nedelisce": "Nedelišće", "sveti juraj": "Sveti Juraj",
+    "sesvete": "Zagreb", "sesvetski kraljevec": "Zagreb",
 }
 ZAGREB_AREA = {"Zagreb", "Velika Gorica", "Samobor", "Zaprešić", "Sveta Nedelja", "Dugo Selo", "Rugvica", "Donji Stupnik", "Jastrebarsko"}
 
@@ -160,6 +162,19 @@ _MORE_COUNTRY_HINTS = {
     "nigeria": "Nigeria", "lagos": "Nigeria", "kenya": "Kenya", "nairobi": "Kenya", "ghana": "Ghana",
     "accra": "Ghana", "ethiopia": "Ethiopia", "addis ababa": "Ethiopia", "uganda": "Uganda", "rwanda": "Rwanda",
     "kigali": "Rwanda",
+    # Added 2026-12-22: places that left open jobs abroad with no country (so they passed the Croatia check)
+    "united arab emirates": "UAE", "turkiye": "Turkey", "turkei": "Turkey", "izmir": "Turkey",
+    "macedonia": "North Macedonia", "prishtina": "Kosovo", "benin": "Benin", "suriname": "Suriname",
+    "rumanien": "Romania", "bukarest": "Romania", "osterreich": "Austria", "schweiz": "Switzerland",
+    "deutscher standort": "Germany", "schweizer standort": "Switzerland", "osterreichischer standort": "Austria",
+    "anif": "Austria", "raaba": "Austria", "amberg": "Germany", "bad neustadt": "Germany", "erfurt": "Germany",
+    "esslingen": "Germany", "ludwigsburg": "Germany", "wallisellen": "Switzerland", "st. gallen": "Switzerland",
+    "st gallen": "Switzerland", "halmstad": "Sweden", "sandefjord": "Norway", "vestfold": "Norway",
+    "berkshire": "UK", "tenerife": "Spain", "emilia romagna": "Italy", "emilia-romagna": "Italy", "veneto": "Italy",
+    "utica": "USA", "binghamton": "USA", "lee's summit": "USA", "st. louis": "USA", "st louis": "USA",
+    "orlando": "USA", "boca raton": "USA", "washington, d.c.": "USA", "washington d.c.": "USA",
+    "washington dc": "USA",
+    "middle-east": "Middle East", "amer": "Americas", "eu": "EU", "global": "Worldwide",
 }
 
 # A trailing country code written in capitals after a comma ("Mohali, IND", "Gauteng, ZA", "Pag, HR"). Two-letter
@@ -193,6 +208,8 @@ _COUNTRY_CODES = {
     "NG": "Nigeria", "NGA": "Nigeria", "KE": "Kenya", "KEN": "Kenya", "ET": "Ethiopia", "ETH": "Ethiopia",
     "AU": "Australia", "AUS": "Australia", "NZ": "New Zealand", "NZL": "New Zealand",
 }
+# Codes that alone are as likely a word or a US state ("IT", "IN" Indiana, "ME" Maine, "PA", "CO", "MA", "IL"...)
+_BARE_AMBIGUOUS = {"IT", "IN", "ME", "ID", "AR", "PA", "CO", "MA", "IL", "PE", "SA", "DO", "MY", "NO"}
 
 _REMOTE = re.compile(r"\b(remote|rad na daljinu|na daljinu|rad od kuce|work from home|wfh|fully remote|anywhere|distributed)\b", re.I)
 _HYBRID = re.compile(r"\b(hybrid|hibrid\w*|djelomicno od kuce|kombinirano)\b", re.I)
@@ -225,7 +242,7 @@ def detect_country(text: str | None) -> str | None:
     if not text:
         return None
     t = f" {strip_accents(text).lower()} "
-    if "croatia" in t or "hrvatska" in t or detect_city(text):
+    if "croatia" in t or "hrvatska" in t or "zupanij" in t or detect_city(text):  # zupanija: a Croatian county
         return "Croatia"
     for hints in (_COUNTRY_HINTS, _MORE_COUNTRY_HINTS):
         found = []
@@ -237,7 +254,10 @@ def detect_country(text: str | None) -> str | None:
         if found:
             return min(found)[1]
     m = _TRAILING_CODE.search(text.strip())
-    return _COUNTRY_CODES.get(m.group(1)) if m else None
+    if m:
+        return _COUNTRY_CODES.get(m.group(1))
+    bare = text.strip()  # a location that is only a code: Atlantic Grupa's "HR", "BA", "SI"; be-terna's "AUT"
+    return _COUNTRY_CODES.get(bare) if bare not in _BARE_AMBIGUOUS else None
 
 
 def detect_remote(*texts: str | None) -> str:
@@ -264,3 +284,5 @@ EU_COUNTRIES = {
     "Belgium", "Ireland", "Poland", "Czechia", "Slovakia", "Romania", "Bulgaria", "Greece", "Sweden", "Denmark",
     "Finland", "Estonia", "Latvia", "Lithuania", "Luxembourg", "Cyprus", "Malta", "EU",
 }
+# Countries detect_country gives that are regions, not one country ("Remote - EMEA" is "EU").
+REGIONS = {"EU", "Worldwide", "Americas", "APAC", "Africa", "Middle East"}

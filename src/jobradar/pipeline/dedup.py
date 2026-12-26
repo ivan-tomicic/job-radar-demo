@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import re
 from datetime import timedelta
-from urllib.parse import urlsplit
 
 from rapidfuzz import fuzz
-from sqlalchemy import select
+from sqlalchemy import literal, or_, select
 from sqlalchemy.orm import Session
 
-from jobradar.db.models import JobCluster, Posting
-from jobradar.geo import detect_cities
+from jobradar.db.models import Company, JobCluster, Posting
+from jobradar.geo import REGIONS, detect_cities
 from jobradar.settings import config
-from jobradar.util import canonical_url, norm_company, norm_title, utcnow
+from jobradar.util import canonical_url, norm_company, norm_title, split_url, utcnow
 
 EVERGREEN_TITLE = (
     "open application", "otvorena prijava", "general application", "spontaneous application", "open applications",
@@ -41,7 +40,8 @@ _TITLE_SYNONYMS = ((re.compile(r"\bsr\b"), "senior"), (re.compile(r"\bjr\b"), "j
                    (re.compile(r"\bfull stack\b"), "fullstack"))
 
 
-def _canon(title: str | None) -> str:
+def canon_title(title: str | None) -> str:
+    """A title for comparing: normalised, spelling variants made one ("Sr" = "Senior", "Front end" = "Frontend")."""
     t = norm_title(title)
     for rx, rep in _TITLE_SYNONYMS:
         t = rx.sub(rep, t)
@@ -56,7 +56,7 @@ def title_match(a: str | None, b: str | None, near: int) -> float | None:
     (Python/Next.js)", the shorter having two words at least). Until 2026-12-06 this was token_set_ratio >= 88, which
     the shared words decide: "Junior PHP Developer" / "Junior Java Developer" scored 88.9 and "Senior Back End
     Engineer" / "Senior QA Engineer" 90.9, so different jobs at one company were folded into one and never rated."""
-    x, y = _canon(a), _canon(b)
+    x, y = canon_title(a), canon_title(b)
     if not x or not y:
         return None
     if x == y:
@@ -89,11 +89,59 @@ _GENERIC_APPLY_PAGES = {"careers", "career", "karijere", "karijera", "jobs", "jo
 
 def _specific_apply_url(url: str) -> bool:
     """An apply link that names one job, not a company's careers page (Solvd sends every job to /karriere)."""
-    parts = urlsplit(canonical_url(url if "//" in url else "https://" + url.lstrip("/")))
+    parts = split_url(canonical_url(url if "//" in url else "https://" + url.lstrip("/")))
+    if parts is None:
+        return False
     if parts.query:  # /jobs?id=123
         return True
     last = parts.path.strip("/").rsplit("/", 1)[-1].lower()
     return bool(last) and last not in _GENERIC_APPLY_PAGES
+
+
+def _linked_job(s: Session, posting: Posting, near: int) -> JobCluster | None:
+    """The job of the very ad this posting links to, or of an ad linking to this one. A board's copy of an ad points
+    to the original on the company's site and may name the employer its own way (cybersecurityjobsite's "Aircash.eu"
+    for Aircash's TalentLyft ad), so company and title alone don't find it. Only a link that names one job counts
+    (careers pages that give every job the same address name several), and the titles must agree."""
+    jobs: set[int] = set()
+    for mine, theirs in ((posting.apply_url, Posting.url), (posting.url, Posting.apply_url)):
+        if not mine or not _specific_apply_url(mine):
+            continue
+        target = canonical_url(mine if "//" in mine else "https://" + mine.lstrip("/"))
+        host = parts.netloc if (parts := split_url(target)) else ""
+        if not host:
+            continue
+        rows = s.execute(select(theirs, Posting.cluster_id).where(
+            Posting.id != posting.id, Posting.cluster_id.is_not(None), theirs.contains(host))).all()
+        jobs |= {cid for link, cid in rows if link and canonical_url(link) == target}
+    if len(jobs) != 1:
+        return None
+    c = s.get(JobCluster, jobs.pop())
+    return c if c is not None and title_match(posting.title, c.title, near) is not None else None
+
+
+def _same_apply_job(s: Session, posting: Posting, near: int) -> JobCluster | None:
+    """The job of another posting with the same job-specific apply link (a MojPosao ad pointing at the company's ATS
+    posting, under the employer's name spelled another way). The titles must agree, as for _linked_job: a link that
+    looks like one job's can be every job's: Erste's "Cloud inženjer" joined its "Business Developer" through
+    local.erstebank.hr/app/human-resources (each job's id was in the #fragment), so it was never judged as itself."""
+    def key(url: str) -> str:
+        return canonical_url(url if "//" in url else "https://" + url.lstrip("/"))  # "firma.hr/jobs/1" has no scheme
+
+    target = key(posting.apply_url or "")
+    host = parts.netloc if (parts := split_url(target)) else ""
+    if not host:
+        return None
+    best, best_score = None, 0.0
+    for link, cid in s.execute(select(Posting.apply_url, Posting.cluster_id).where(
+            Posting.id != posting.id, Posting.cluster_id.is_not(None), Posting.apply_url.contains(host))):
+        if not link or key(link) != target or (best is not None and cid == best.id):
+            continue
+        c = s.get(JobCluster, cid)
+        score = title_match(posting.title, c.title, near) if c is not None else None
+        if score is not None and score > best_score and not _listed_apart(s, c, posting, near):
+            best, best_score = c, score
+    return best
 
 
 def _same_place(s: Session, c: JobCluster, posting: Posting, posting_cities: set[str]) -> bool:
@@ -106,6 +154,79 @@ def _same_place(s: Session, c: JobCluster, posting: Posting, posting_cities: set
         cities |= detect_cities(loc)
         remote = remote or remote_type == "remote"
     return bool(posting_cities & cities) or (remote and posting.remote_type == "remote")
+
+
+def _one_country(country: str | None) -> bool:
+    return bool(country) and country not in REGIONS
+
+
+def _countries_apart(s: Session, c: JobCluster, posting: Posting, score: float) -> bool:
+    """A job placed in one country is not a job placed only in others, unless the titles are spelled alike (Elixirr
+    lists one "Data Engineer" for Cape Town and for Rijeka). Until 2026-12-22 a title holding all the other's words
+    was enough: EPAM's Croatian "Senior AI Solutions Engineer with Python" joined its "Senior Python Engineer with AI"
+    in Lviv, and the Croatian job went by the Ukrainian ad's title."""
+    if score >= 200 or not _one_country(posting.country):
+        return False
+    theirs = set(s.scalars(select(Posting.country).where(Posting.cluster_id == c.id, Posting.id != posting.id)))
+    return bool(theirs) and all(_one_country(x) for x in theirs) and posting.country not in theirs
+
+
+# Words that alone don't name an employer: "IT" / "IT Consulting" is no match.
+_GENERIC_NAMES = {
+    "it", "the", "and", "group", "grupa", "digital", "tech", "technology", "technologies", "solutions", "software",
+    "consulting", "services", "systems", "global", "international", "croatia", "hrvatska", "zagreb", "labs", "studio",
+    "agency", "media", "data", "cloud", "web", "dev", "company", "team", "jobs", "careers", "hr", "eu", "com",
+    "unknown",
+}
+_DOMAIN_NOISE = {"www", "jobs", "careers", "career", "karijere", "com", "co", "net", "org"}
+
+
+def name_variant(a: str, b: str) -> bool:
+    """Two forms of one employer's name: the shorter's words begin or end the longer's ("orqa" / "orqa fpv", "epam" /
+    "epam systems", "ericsson nikola tesla" / "ent ericsson nikola tesla")."""
+    short, long_ = sorted((a.split(), b.split()), key=len)
+    if not short or len(short) == len(long_):
+        return False
+    name = " ".join(short)
+    if len(name) < 3 or name in _GENERIC_NAMES:
+        return False
+    return long_[:len(short)] == short or long_[-len(short):] == short
+
+
+def _domain_words(domain: str | None) -> set[str]:
+    labels = (domain or "").lower().split(".")[:-1]  # without the top-level domain
+    return {x for x in labels if x not in _DOMAIN_NOISE}
+
+
+def _domains_differ(s: Session, c: JobCluster, posting: Posting) -> bool:
+    """Both employers have a known website and the two have nothing in common (span.eu / spanware.hr)."""
+    mine = s.get(Company, posting.company_id) if posting.company_id else None
+    theirs = s.get(Company, c.company_id) if c.company_id else None
+    a, b = _domain_words(mine.domain if mine else None), _domain_words(theirs.domain if theirs else None)
+    return bool(a and b and not a & b)
+
+
+def _variant_job(s: Session, posting: Posting, company_norm: str, window_start, posting_cities: set[str],
+                 near: int) -> JobCluster | None:
+    """The job under another form of the employer's name: "Orqa" on its careers page is "Orqa FPV" on LinkedIn, and
+    until 2026-12-21 each was a job of its own (rated and emailed twice: F24, Alfatec). Stricter than one name: the
+    titles spelled alike at least, and the places and websites agreeing."""
+    cn = JobCluster.company_norm
+    rows = s.scalars(select(JobCluster).where(
+        JobCluster.last_seen_at >= window_start, cn != company_norm, cn.not_like("%[merged into%"),
+        or_(cn.like(company_norm + " %"), cn.like("% " + company_norm),
+            literal(company_norm).like(cn + " %"), literal(company_norm).like("% " + cn)))).all()
+    best, best_score = None, 0.0
+    for c in rows:
+        if not name_variant(c.company_norm, company_norm):
+            continue
+        score = title_match(posting.title, c.title, near)
+        if (score is None or score < 200 or score <= best_score
+                or not _same_place(s, c, posting, posting_cities) or _listed_apart(s, c, posting, near)
+                or _domains_differ(s, c, posting)):
+            continue
+        best, best_score = c, score
+    return best
 
 
 def assign_cluster(s: Session, posting: Posting) -> JobCluster:
@@ -126,19 +247,18 @@ def assign_cluster(s: Session, posting: Posting) -> JobCluster:
     for c in candidates:
         score = title_match(posting.title, c.title, th.dedup_title_score)
         if (score is None or score <= best_score or not _same_place(s, c, posting, posting_cities)
-                or _listed_apart(s, c, posting, th.dedup_title_score)):
+                or _countries_apart(s, c, posting, score) or _listed_apart(s, c, posting, th.dedup_title_score)):
             continue
         best, best_score = c, score
 
-    # Same external apply URL (e.g. a MojPosao ad pointing at the company's ATS posting) is a hard match, unless it's
-    # just the company's careers page, which every one of its jobs links to.
+    # Same external apply URL (e.g. a MojPosao ad pointing at the company's ATS posting) under an agreeing title,
+    # unless it's just the company's careers page, which every one of its jobs links to.
     if best is None and posting.apply_url and _specific_apply_url(posting.apply_url):
-        target = canonical_url(posting.apply_url)
-        for p in s.scalars(select(Posting).where(Posting.apply_url.is_not(None), Posting.cluster_id.is_not(None))).all():
-            if p.id != posting.id and canonical_url(p.apply_url) == target:
-                best = s.get(JobCluster, p.cluster_id)
-                if best is not None:
-                    break
+        best = _same_apply_job(s, posting, th.dedup_title_score)
+    if best is None:
+        best = _linked_job(s, posting, th.dedup_title_score)
+    if best is None and company_norm != "unknown":
+        best = _variant_job(s, posting, company_norm, window_start, posting_cities, th.dedup_title_score)
 
     if best is None:
         best = JobCluster(

@@ -1,4 +1,4 @@
-{# Shared pieces. Import with {% from "_macros.html" import icon, ring, verdict, health, avatar, select %} #}
+{# Shared pieces. Import with {% from "_macros.html" import icon, ring, verdict, health, avatar, select, company_site %} #}
 
 {% macro icon(name, cls="") -%}
 <svg class="icon {{ cls }}" aria-hidden="true"><use href="#i-{{ name }}"/></svg>
@@ -35,6 +35,16 @@
 {%- else -%}
 <div class="ring none {{ size }}" title="Not rated yet"><b>–</b></div>
 {%- endif -%}
+{%- endmacro %}
+
+{# Above a job's title: it's on the company's own website (company_site in notify.job_card), which few job seekers
+   watch. The badge is solid when the job wasn't seen on LinkedIn or any job board. `link` adds one to the ad there. #}
+{% macro company_site(site, link=false) -%}
+<div class="site-line">
+  <span class="badge violet{{ ' solid' if site.only }}">{{ icon("building") }}{{ site.label }}</span>
+  <span>{{ site.note }}</span>
+  {%- if link %}<a href="{{ site.url }}" target="_blank" rel="noopener">Open their ad{{ icon("external") }}</a>{% endif %}
+</div>
 {%- endmacro %}
 
 {% macro verdict(v) -%}

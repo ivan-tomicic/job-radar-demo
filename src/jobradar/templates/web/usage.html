@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_macros.html" import icon, meter %}
+{% extends "base.html" %}{% from "_macros.html" import icon, meter %}{% from "_charts.html" import chart_card, view_toggle, data_table %}
 {% block title %}Usage · Job Radar{% endblock %}
 {% block content %}
 {% set PROVIDER = {"brightdata": "BrightData", "firecrawl": "Firecrawl", "direct": "Direct", "cache": "Cache"} %}
@@ -63,6 +63,24 @@
   </div>
 </section>
 
+{% set v = charts.value %}
+<section class="card chart-card mt-16" id="card-value">
+  <div class="card-head">
+    <div class="grow"><h2>What each channel costs, and the jobs it finds first</h2>{% if v.sub %}<p class="chart-sub">{{ v.sub }}</p>{% endif %}</div>
+    {{ view_toggle() }}
+  </div>
+  {% if v.data.spend %}
+  <div class="chart-pair">
+    <div><h3>Scraping spend, last 30 days (list price)</h3>
+      <div class="chart"><canvas id="spend" role="img" aria-label="Scraping spend per channel, last 30 days"></canvas></div></div>
+    <div><h3>New IT jobs it found before any other channel</h3>
+      <div class="chart-legend">{% for name, color in v.legend %}<span><i style="background:var(--{{ color }})"></i>{{ name }}</span>{% endfor %}</div>
+      <div class="chart"><canvas id="found" role="img" aria-label="New IT jobs each channel found first, last 30 days"></canvas></div></div>
+  </div>
+  {{ data_table("Channel", v.table) }}
+  {% else %}<div class="empty" style="padding:40px 0">{{ icon("bar") }}<b>Nothing to compare yet</b>Spend and new jobs from the last 30 days show here.</div>{% endif %}
+</section>
+
 <h2 class="section-title">{{ icon("sparkles") }}Claude, last 30 days<span class="aside">via {{ claude_auth }}</span></h2>
 {% if rate.value is not none %}
 <div class="card" style="margin-bottom:16px">
@@ -84,6 +102,11 @@
   </table>
   </div>
 </section>
+<div class="mt-16">
+{{ chart_card("triage", "Haiku's triage score against Opus's rating", charts.triage.data.rows, "Triage score",
+              sub=charts.triage.sub, legend=charts.triage.legend, table=charts.triage.table,
+              empty=("No ratings yet", "Jobs show here once Opus rates them.")) }}
+</div>
 
 <h2 class="section-title">{{ icon("hourglass") }}Queue</h2>
 <section class="card flush">
@@ -99,4 +122,19 @@
   </table>
   </div>
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="/static/charts.js?v={{ asset_v }}"></script>
+<script>
+JRCharts.draw(C => {
+  const D = {{ charts_json|safe }};
+  const usd = v => `$${v.toFixed(2)}`;
+  C.barChart("spend", D.value.spend, { format: usd, label: i => `${usd(i.parsed.x)} at list price` });
+  C.stackedBarChart("found", D.value.found, "new IT jobs found first");
+  C.stackedColumnChart("triage", D.triage, "jobs rated", {
+    xTitle: "Haiku's triage score", title: s => `Triaged ${s}` });
+});
+</script>
 {% endblock %}

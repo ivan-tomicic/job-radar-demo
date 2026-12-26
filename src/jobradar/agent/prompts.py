@@ -8,11 +8,27 @@ from __future__ import annotations
 
 from jobradar.settings import Profile
 
-TRIAGE_PROMPT_VERSION = "t1"
+TRIAGE_PROMPT_VERSION = "t3"  # t2: names the job's `role`; t3: reads up to 12,000 characters of the ad, not 1,500
 RATING_PROMPT_VERSION = "r2"
 
 SENIORITY = ["intern", "junior", "medior", "senior", "lead", "unknown"]
 REMOTE = ["onsite", "hybrid", "remote", "unknown"]
+# The kind of work (the market page's "Kinds of IT jobs"): triage names it; `jobradar dev label-roles` names it for
+# jobs triaged before it asked. Key -> label.
+ROLES = {
+    "backend": "Backend", "frontend": "Frontend", "fullstack": "Full-stack", "mobile": "Mobile",
+    "data": "Data & analytics", "ml_ai": "ML & AI", "devops": "DevOps & cloud", "qa": "QA & testing",
+    "embedded": "Embedded & hardware", "security": "Security", "erp": "ERP & business systems",
+    "it_support": "IT support & admin", "product": "Product, project & design", "software_other": "Other development",
+    "other": "Other or not IT",
+}
+ROLE_RULE = """`role`: the main kind of work. backend; frontend; fullstack (both in one role); mobile (iOS, Android,
+Flutter, React Native); data (data engineering, BI, data analysis, databases); ml_ai (machine learning, AI, LLMs, data
+science); devops (DevOps, cloud, platform, SRE); qa (testing, test automation); embedded (embedded software, firmware,
+FPGA, hardware); security; erp (SAP, Dynamics, Salesforce and other business systems, their consultants included);
+it_support (helpdesk, system and network administration); product (product or project management, business analysis,
+scrum master, UX/UI design); software_other (other software development: games, desktop, a "software engineer" with no
+clear focus); other (anything else, jobs that aren't IT included). Judge by the title first, then the stack."""
 
 _EXTRACT_PROPS = {
     "is_software_role": {"type": "boolean"},
@@ -39,8 +55,26 @@ TRIAGE_SCHEMA = {
                     "relevant": {"type": "boolean"},
                     "reason": {"type": "string"},
                     **_EXTRACT_PROPS,
+                    "role": {"type": "string", "enum": list(ROLES)},
                 },
-                "required": ["key", "triage_score", "relevant", "reason", *_EXTRACT_PROPS.keys()],
+                "required": ["key", "triage_score", "relevant", "reason", *_EXTRACT_PROPS.keys(), "role"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["results"],
+    "additionalProperties": False,
+}
+
+ROLE_SCHEMA = {  # `jobradar dev label-roles`: the role alone, for jobs triaged before triage named it
+    "type": "object",
+    "properties": {
+        "results": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"key": {"type": "string"}, "role": {"type": "string", "enum": list(ROLES)}},
+                "required": ["key", "role"],
                 "additionalProperties": False,
             },
         }
@@ -115,6 +149,14 @@ Extract fields only from the posting itself (title, metadata, description). Use 
 `eligible_from_croatia`: "yes" if the job is in Croatia or explicitly remote for EU/Europe/CET/Croatia residents;
 "no" if it requires living in a specific other country or a non-EU timezone/work permit; otherwise "unclear".
 Salaries: convert to EUR per month if clearly stated (net if the posting says net, otherwise as given); else null.
+{ROLE_RULE}
+Return exactly one result per posting, using the posting's `key`."""
+
+
+def role_system() -> str:
+    return f"""You sort IT job postings by the kind of work they are.
+
+{ROLE_RULE}
 Return exactly one result per posting, using the posting's `key`."""
 
 

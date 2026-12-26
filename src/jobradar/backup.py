@@ -13,7 +13,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from jobradar.settings import config, data_dir, env
+from jobradar.settings import config, data_dir, env, env_file
 from jobradar.util import parse_dt, utcnow
 
 PREFIX = "jobradar-"
@@ -58,6 +58,26 @@ def backup_db(dest: Path | None = None, keep: int | None = None) -> Path:
     if keep > 0:
         for old in sorted(dest.glob(f"{PREFIX}*.db.gz"))[:-keep]:
             old.unlink()
+    save_env(dest)
+    return out
+
+
+def save_env(dest: Path | None = None) -> Path | None:
+    """Keep a copy of .env in the backup folder: its keys and passwords aren't in the database.
+
+    Called by every backup and every tick, and writes only when .env changed, so a synced backup folder (Google Drive)
+    always holds the current one. Returns the copy when it wrote one.
+    """
+    src = env_file()
+    if not src.is_file():
+        return None
+    dest = Path(dest).expanduser() if dest else backup_dir()
+    out = dest / ".env"
+    data = src.read_bytes()
+    if out.is_file() and out.read_bytes() == data:
+        return None
+    dest.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(data)
     return out
 
 

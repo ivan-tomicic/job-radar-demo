@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_macros.html" import icon, ring, verdict, avatar %}
+{% extends "base.html" %}{% from "_macros.html" import icon, ring, verdict, avatar, company_site %}
 {% block title %}{{ card.title }} · Job Radar{% endblock %}
 {% block content %}
 {% set x = extracted or {} %}
@@ -8,6 +8,7 @@
 <section class="card hero">
   {{ avatar(card.company or "?", "lg") }}
   <div class="grow">
+    {% if card.company_site %}{{ company_site(card.company_site, link=card.company_site.url != card.url) }}{% endif %}
     <h1>{{ card.title }}</h1>
     <div class="meta">
       <span class="company">{{ card.company }}</span>

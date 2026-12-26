@@ -208,7 +208,10 @@ def create_app() -> FastAPI:
     def jobs(request: Request, q: str = "", min: float = 0.0, status: str = DEFAULT_STATUS, verdict: str = "",
              mode: str = "", baseline: str = "yes", unrated: str = "", sort: str = "score"):
         with session_scope() as s:
-            qry = select(JobCluster).where(JobCluster.status == "open", JobCluster.prefilter_pass.is_(True))
+            # A job applied to stays listed when its ad comes down (marked "Ad closed"): the application goes on.
+            qry = select(JobCluster).where(
+                or_(JobCluster.status == "open", JobCluster.user_status.in_(STATUS_PRESETS["progress"][1])),
+                JobCluster.prefilter_pass.is_(True))
             if unrated:
                 qry = qry.where(JobCluster.overall_score.is_(None))
             elif min:
@@ -233,7 +236,8 @@ def create_app() -> FastAPI:
             total = s.scalar(select(func.count()).select_from(qry.subquery()))
             clusters = s.scalars(qry.order_by(*order).limit(200)).all()
             cards = [{**job_card(s, c), "user_status": c.user_status, "triage": c.triage_score,
-                      "baseline": c.is_baseline, "evergreen": c.is_evergreen, "first_seen": c.first_seen_at} for c in clusters]
+                      "baseline": c.is_baseline, "evergreen": c.is_evergreen, "first_seen": c.first_seen_at,
+                      "ad_closed": c.status != "open"} for c in clusters]
             counts = {"open": s.scalar(select(func.count()).select_from(JobCluster).where(
                 JobCluster.status == "open", JobCluster.prefilter_pass.is_(True))),
                 "rated": s.scalar(select(func.count()).select_from(JobCluster).where(JobCluster.overall_score.is_not(None))),
@@ -380,8 +384,12 @@ def create_app() -> FastAPI:
                              "open": counts.get(src.id, 0), "last_ok": src.last_ok_at, "next": src.next_run_at,
                              "recipe": json.dumps(src.recipe, indent=1, ensure_ascii=False) if src.recipe else None,
                              "notes": src.memory_notes, "last": last})
+        from jobradar.ops import coverage, detection_lag
+
+        charts = {"coverage": coverage(), "lag": detection_lag()}
         return page(request, "sources.html", rows=rows, groups=Counter(r["group"] for r in rows),
-                    kinds=Counter(r["kind"] for r in rows))
+                    kinds=Counter(r["kind"] for r in rows), charts=charts,
+                    charts_json=json.dumps({k: v["data"] for k, v in charts.items()}))
 
     @app.post("/sources/{sid}/run", response_class=HTMLResponse)
     def run_now(sid: int):
@@ -477,7 +485,9 @@ def create_app() -> FastAPI:
     def usage(request: Request):
         from jobradar.agent.runner import last_rate_limit
         from jobradar.fetch.ledger import Ledger
+        from jobradar.ops import channel_value, triage_vs_rating
 
+        charts = {"triage": triage_vs_rating(), "value": channel_value()}
         since = utcnow() - timedelta(days=30)
         with session_scope() as s:
             agent = s.execute(select(AgentRun.kind, AgentRun.model, func.count(), func.coalesce(func.sum(AgentRun.cost_usd), 0),
@@ -492,7 +502,8 @@ def create_app() -> FastAPI:
         for kind, st, n in queue:
             qmatrix[kind][st] = n
         return page(request, "usage.html", providers=Ledger(config()).summary(), agent=agent, queue=queue,
-                    qstatuses=qstatuses, qmatrix=dict(sorted(qmatrix.items())), accounts=accounts(),
+                    qstatuses=qstatuses, qmatrix=dict(sorted(qmatrix.items())), accounts=accounts(), charts=charts,
+                    charts_json=json.dumps({k: v["data"] for k, v in charts.items()}),
                     rate=last_rate_limit(), zone=env().brightdata_zone, claude_auth="API key" if env().anthropic_api_key else "Claude Code login")
 
     return app

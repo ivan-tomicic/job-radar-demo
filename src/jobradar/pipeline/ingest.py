@@ -19,17 +19,17 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy.orm import Session, aliased
 
 from jobradar.db.models import Company, CompanyChannel, JobCluster, LLMTask, Posting, Source, SourceRun
 from jobradar.db.session import session_scope
 from jobradar.fetch.types import BudgetExceeded
-from jobradar.pipeline.dedup import assign_cluster, is_evergreen_title, refresh_cluster_status
+from jobradar.pipeline.dedup import assign_cluster, is_evergreen_title, refresh_cluster_status, title_match
 from jobradar.pipeline.prefilter import is_scope_rejection, scope_prefilter, title_prefilter
 from jobradar.settings import config, load_profile
 from jobradar.sources.base import Listing, PostingDraft, RunContext, get_adapter
-from jobradar.util import canonical_url, domain_of, norm_company, norm_title, sha, slug_like, utcnow
+from jobradar.util import canonical_url, domain_of, norm_company, norm_title, parse_dt, sha, slug_like, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +38,10 @@ MUTABLE_FIELDS = (
     "salary_max", "salary_currency", "salary_period", "salary_text", "expires_at", "apply_url", "lang",
 )
 MAX_DETAIL_TRIES = 3  # runs that may fetch a posting's page without getting a description out of it
+FULL_TEXT_CHARS = 300  # a description longer than this is the job's text, not a title or a one-line preview
+# An incremental source's good jobs that are listed nowhere else get their own page checked (adapter.still_open):
+# once not seen for `after_days`, then every `every_days`, at most `max_per_run` a run, best rated first.
+RECHECK_DEFAULTS = {"after_days": 2, "every_days": 3, "max_per_run": 10, "min_score": None}
 
 
 @dataclass
@@ -91,6 +95,8 @@ def _apply_draft(p: Posting, d: PostingDraft) -> None:
         v = getattr(d, f)
         if f == "title" and slug_like(v) and p.title and not slug_like(p.title):
             continue  # a list that only knows URL slugs must not undo the real title read from the job's page
+        if f == "country" and d.country_assumed and p.location:
+            continue  # a list without places takes every job for Croatian; this one's page said where it is
         if v not in (None, ""):
             setattr(p, f, v)
     if d.remote_type and d.remote_type != "unknown":
@@ -106,6 +112,33 @@ def _apply_draft(p: Posting, d: PostingDraft) -> None:
         p.tags = list(dict.fromkeys((p.tags or []) + d.tags))
     if d.raw:
         p.raw = {**(p.raw or {}), **d.raw}
+
+
+def _follow_rename(s: Session, p: Posting, old_title: str | None) -> None:
+    """A job named after this posting takes the posting's new title. Until 2026-12-22 only a URL slug gave way to the
+    real title, and renamed ads left their jobs under the old name: Vertiv's "Global Controls Engineer" became
+    "Product Senior Controls Engineer" on its page, but stayed "Global Controls Engineer" here.
+    The same title spelled another way is no rename: a list often gives a rougher copy of the page's title (no
+    accents, lower case, cut short), and the job keeps the better one. A job renamed into another one (neither title
+    holds the other's words) is judged again, as a new job would be."""
+    c = s.get(JobCluster, p.cluster_id) if p.cluster_id and old_title and p.title != old_title else None
+    if c is None or c.title != old_title:
+        return
+    slug = slug_like(old_title)
+    score = None if slug else title_match(old_title, p.title, config().thresholds.dedup_title_score)
+    if score is not None and score >= 200:
+        return
+    c.title, c.title_norm = p.title, norm_title(p.title)
+    if slug or score is not None or c.best_posting_id != p.id:
+        return
+    ok_t, why_t = title_prefilter(p.title, p.tags)
+    ok_s, why_s = scope_prefilter(country=p.country, remote_type=p.remote_type, mode=p.mode,
+                                  profile_mode=load_profile().mode)
+    c.prefilter_pass, c.prefilter_reason = ok_t and ok_s, why_t if not ok_t else why_s
+    c.triage_score, c.overall_score, c.verdict = None, None, None
+    if c.prefilter_pass:
+        enqueue(s, "triage", c.id, priority=55)
+    log.info("job %d renamed %r -> %r: judged again", c.id, old_title, p.title)
 
 
 def upsert_posting(s: Session, src: Source, d: PostingDraft, *, baseline: bool) -> tuple[Posting, str]:
@@ -139,7 +172,13 @@ def upsert_posting(s: Session, src: Source, d: PostingDraft, *, baseline: bool) 
         outcome = "reopened"
     p.last_seen_at, p.missing_runs = now, 0
     if not d.stub:
+        old_title = p.title
         _apply_draft(p, d)
+        _follow_rename(s, p, old_title)
+        if src.adapter == "careers" and d.url:
+            # A careers page's job can keep its posting under a new address (careers.executor.settle_ids): follow it,
+            # or its page would be read at the old one.
+            p.url = d.url
     return p, outcome
 
 
@@ -149,6 +188,53 @@ def _draft_from_posting(p: Posting) -> PostingDraft:
         city=p.city, country=p.country, remote_type=p.remote_type, description=p.description, raw=dict(p.raw or {}),
         tags=list(p.tags or []), apply_url=p.apply_url,
     )
+
+
+def _rejudge(s: Session, p: Posting, stats: RunStats) -> None:
+    """A job judged on a title or a one-line preview is judged again now that this posting has its full text, unless
+    it was judged on another copy's full text already."""
+    c = s.get(JobCluster, p.cluster_id) if p.cluster_id else None
+    if c is None or c.triage_score is None or c.status != "open":
+        return
+    if c.best_posting_id not in (None, p.id):
+        best = s.get(Posting, c.best_posting_id)
+        if best is not None and len(best.description or "") > FULL_TEXT_CHARS:
+            return
+    c.best_posting_id = p.id
+    c.triage_score, c.overall_score, c.verdict = None, None, None
+    if enqueue(s, "triage", c.id, priority=55):
+        stats.notes.append(f"re-triage {c.id}: full description arrived")
+
+
+def _recheck_candidates(s: Session, src: Source, cfg) -> list[tuple[int, PostingDraft]]:
+    """Postings of an incremental source whose own page should be checked: only time closes them otherwise (LinkedIn
+    searches see a job on the day it's posted, then `stale_days` keep it open a month after it's filled). Only jobs
+    worth an email, that the user hasn't set aside, listed by no other source (which would close them itself)."""
+    opts = (src.config or {}).get("recheck_open", {})
+    if opts is False:
+        return []
+    o = {**RECHECK_DEFAULTS, **(opts if isinstance(opts, dict) else {})}
+    now = utcnow()
+    other = aliased(Posting)
+    rows = s.scalars(
+        select(Posting).join(JobCluster, JobCluster.id == Posting.cluster_id).where(
+            Posting.source_id == src.id, Posting.status == "open",
+            Posting.last_seen_at < now - timedelta(days=o["after_days"]),
+            JobCluster.status == "open",
+            JobCluster.overall_score >= (o["min_score"] if o["min_score"] is not None else cfg.thresholds.digest_min),
+            or_(JobCluster.user_status.is_(None), JobCluster.user_status.not_in(("hidden", "rejected"))),
+            ~exists().where(other.cluster_id == Posting.cluster_id, other.status == "open",
+                            other.source_id != src.id),
+        ).order_by(JobCluster.overall_score.desc(), Posting.id)).all()
+    due: list[tuple[int, PostingDraft]] = []
+    for p in rows:
+        checked = parse_dt((p.raw or {}).get("open_checked_at"))
+        if checked and checked > now - timedelta(days=o["every_days"]):
+            continue
+        due.append((p.id, _draft_from_posting(p)))
+        if len(due) >= o["max_per_run"]:
+            break
+    return due
 
 
 def close_posting(p: Posting, now) -> None:
@@ -187,7 +273,9 @@ def board_target(adapter: str, cfg: dict | None, recipe: dict | None) -> str | N
             return f"talentlyft:{m.group(1).lower()}"
         if m := _TALENTLYFT_WIDGET.search(url):
             return f"talentlyft:{m.group(1).lower()}"
-        return canonical_url(url)
+        # www.alfatec.ai/careers and alfatec.ai/careers are one page (two sources read Alfatec's jobs twice until
+        # 2026-12-21). Only here: external ids are canonical URLs, and those must not change.
+        return re.sub(r"^(https?://)www\.", r"\1", canonical_url(url))
     if kind == "ats":
         adapter, cfg = r.get("ats") or adapter, r.get("config") or {}
     elif adapter == "careers":
@@ -265,18 +353,33 @@ def run_source(source_id: int, *, router=None, max_details: int | None = None, d
             raise KeyError(f"source {source_id} not found")
         stats = RunStats(source_key=src.key)
         known = set(s.scalars(select(Posting.external_id).where(Posting.source_id == src.id)).all())
+        open_titles = dict(s.execute(select(Posting.external_id, Posting.title).where(
+            Posting.source_id == src.id, Posting.status == "open")).all())
+        # Postings without their text yet: one that gets it from the listing is judged again (phase E).
+        thin = set(s.scalars(select(Posting.external_id).where(
+            Posting.source_id == src.id, func.length(func.coalesce(Posting.description, "")) <= FULL_TEXT_CHARS)))
         adapter = get_adapter(src.adapter)
         baseline = not src.baseline_done
         run_cfg = dict(src.config or {})
         if src.recipe:
             run_cfg["recipe"] = dict(src.recipe)
         run_cfg.setdefault("company_name", src.company.name if src.company else None)
-        run_cfg["content_hash"] = src.content_hash
+        # An unchanged page (llm_extract) counts as read again only while it lists every open posting: one already
+        # missed by the last read needs a fresh read to be missed twice (or found: the model may have skipped it).
+        missed = s.scalar(select(func.count()).where(
+            Posting.source_id == src.id, Posting.status == "open", Posting.missing_runs > 0))
+        run_cfg["content_hash"] = None if missed else src.content_hash
         ctx = RunContext(router=router, source_key=src.key, source_id=src.id, config=run_cfg,
-                         known_ids=known, priority=src.priority, baseline=baseline,
+                         known_ids=known, open_titles=open_titles, priority=src.priority, baseline=baseline,
                          full_listing=_wants_full_listing(src))
         detail_cap = max_details if max_details is not None else int((src.config or {}).get("max_details_per_run", 80))
         stale_days = int((src.config or {}).get("stale_days", 0) or 0)
+        # A board that keeps years-old ads listed (itjobscroatia): an ad posted longer ago than this is no open job.
+        # Its date often comes only from the job's page, so the stored date counts too.
+        max_age_days = int((src.config or {}).get("max_age_days", 0) or 0)
+        too_old = utcnow() - timedelta(days=max_age_days) if max_age_days else None
+        old_ids = set(s.scalars(select(Posting.external_id).where(
+            Posting.source_id == src.id, Posting.posted_at < too_old)).all()) if too_old else set()
 
     # ---- phase B: listing (network, no transaction)
     log.info("%s: listing%s…", stats.source_key, " (baseline)" if baseline else "")
@@ -294,11 +397,16 @@ def run_source(source_id: int, *, router=None, max_details: int | None = None, d
     # ---- phase C: upsert the listing (one short write transaction)
     seen_ids: set[str] = set()
     touched_ids: list[int] = []
+    described_ids: list[int] = []  # known postings whose text arrived with this listing (no page of their own)
     detail_queue: list[tuple[int, PostingDraft]] = []
+    recheck_queue: list[tuple[int, PostingDraft]] = []
     with session_scope() as s:
         src = s.get(Source, source_id)
         for d in listing.drafts:
             if not d.external_id or not d.title:
+                continue
+            if d.external_id in old_ids or (too_old and d.posted_at and d.posted_at < too_old):
+                stats.seen += 1  # listed, so the page isn't broken; but never (re)opened, and closed below
                 continue
             seen_ids.add(d.external_id)
             p, outcome = upsert_posting(s, src, d, baseline=baseline)
@@ -307,6 +415,10 @@ def run_source(source_id: int, *, router=None, max_details: int | None = None, d
                 stats.new += outcome == "new"
                 stats.reopened += outcome == "reopened"
                 touched_ids.append(p.id)
+            if outcome != "new" and d.external_id in thin and len(p.description or "") > FULL_TEXT_CHARS:
+                described_ids.append(p.id)
+        if adapter.rechecks_open and not baseline:
+            recheck_queue = _recheck_candidates(s, src, cfg)
         if adapter.has_details:
             # new/reopened IT-looking postings first, then earlier ones whose detail fetch never succeeded (a few
             # times at most: a page with no readable description would otherwise be paid for on every run).
@@ -337,6 +449,16 @@ def run_source(source_id: int, *, router=None, max_details: int | None = None, d
         except Exception as e:  # noqa: BLE001 - one bad detail page shouldn't kill the run
             stats.notes.append(f"detail {draft.external_id}: {type(e).__name__}: {e}")
             failed_details.append(pid)
+    still_open: dict[int, bool | None] = {}
+    for pid, draft in recheck_queue:
+        try:
+            still_open[pid] = adapter.still_open(ctx, draft)
+        except BudgetExceeded as e:
+            stats.notes.append(f"open checks stopped: {e}")
+            break
+        except Exception as e:  # noqa: BLE001 - checked again in a few days
+            stats.notes.append(f"open check {draft.external_id}: {type(e).__name__}: {e}")
+            still_open[pid] = None
 
     # ---- phase E: details, closing, clustering, prefilter, queue, bookkeeping (short write transaction)
     with session_scope() as s:
@@ -345,23 +467,17 @@ def run_source(source_id: int, *, router=None, max_details: int | None = None, d
         for pid, d in enriched:
             p = s.get(Posting, pid)
             if p is not None:
-                had_full_text = len(p.description or "") > 300
+                had_full_text = len(p.description or "") > FULL_TEXT_CHARS
                 old_title = p.title
                 _apply_draft(p, d)
                 stats.details += 1
-                if p.title != old_title and slug_like(old_title) and p.cluster_id:
-                    # The job was named after this posting's URL slug: give it the real title too (search, dedup).
-                    c = s.get(JobCluster, p.cluster_id)
-                    if c is not None and c.title == old_title:
-                        c.title, c.title_norm = p.title, norm_title(p.title)
+                _follow_rename(s, p, old_title)  # e.g. a job named after this posting's URL slug gets the real title
                 # Judged earlier on a title/preview only (e.g. a detail fetch failed or was capped)? Re-judge it.
-                if not had_full_text and p.details_fetched and p.cluster_id:
-                    c = s.get(JobCluster, p.cluster_id)
-                    if c is not None and c.triage_score is not None and c.status == "open":
-                        c.best_posting_id = p.id
-                        c.triage_score, c.overall_score, c.verdict = None, None, None
-                        if enqueue(s, "triage", c.id, priority=55):
-                            stats.notes.append(f"re-triage {c.id}: full description arrived")
+                if not had_full_text and p.details_fetched:
+                    _rejudge(s, p, stats)
+        for pid in described_ids:  # the same for a job whose text is on the list itself (a careers page Claude reads)
+            if (p := s.get(Posting, pid)) is not None:
+                _rejudge(s, p, stats)
         for pid in [pid for pid, d in enriched if not d.details_complete] + failed_details:
             p = s.get(Posting, pid)
             if p is not None and not p.details_fetched:
@@ -377,25 +493,51 @@ def run_source(source_id: int, *, router=None, max_details: int | None = None, d
             stats.notes.append("complete listing returned 0 postings: nothing closed this run")
 
         touched: list[Posting] = [p for p in (s.get(Posting, i) for i in touched_ids) if p is not None]
+        for pid, still in still_open.items():
+            p = s.get(Posting, pid)
+            if p is None or p.status != "open":
+                continue
+            p.raw = {**(p.raw or {}), "open_checked_at": now.isoformat()}
+            if still is False:
+                close_posting(p, now)
+                stats.closed += 1
+                touched.append(p)
+                stats.notes.append(f"closed {p.external_id}: its page no longer takes applications")
         th = cfg.thresholds
         for p in s.scalars(select(Posting).where(Posting.source_id == source_id, Posting.status == "open")).all():
-            if listing.unchanged:  # page identical to last run: everything still open is still there
-                p.last_seen_at, p.missing_runs = now, 0
-                continue
             if p.external_id in seen_ids:
                 continue
             closed = False
-            if complete:
+            if listing.unchanged:
+                # The page reads as last time: what that read listed is still listed, and a posting it missed is
+                # missed again. Until 2026-12-21 every open posting counted as listed here, so a job taken off a page
+                # that then stayed the same never closed. (Phase A asks for a fresh read while one is missed, so this
+                # second miss is rare.)
+                if not p.missing_runs:
+                    p.last_seen_at = now
+                    continue
+                p.missing_runs += 1
+                closed = p.missing_runs >= th.close_after_missing_runs
+            elif complete:
                 p.missing_runs = (p.missing_runs or 0) + 1
                 closed = p.missing_runs >= th.close_after_missing_runs
             if not closed and p.expires_at and p.expires_at < now - timedelta(days=1):
                 closed = True
             if not closed and stale_days and p.last_seen_at < now - timedelta(days=stale_days):
                 closed = True
+            if not closed and too_old and p.posted_at and p.posted_at < too_old:
+                closed = True
             if closed:
                 close_posting(p, now)
                 stats.closed += 1
                 touched.append(p)
+
+        # Postings stored by a run that died before this phase (Ctrl+C, the task's time limit, a reboot, an error
+        # here): they come back as "seen", so nothing else would ever make them a job, triage or email them.
+        listed = {p.id for p in touched}
+        touched += [p for p in s.scalars(select(Posting).where(
+            Posting.source_id == source_id, Posting.status == "open", Posting.cluster_id.is_(None)))
+            if p.id not in listed]
 
         for p in touched:
             cluster = assign_cluster(s, p) if (p.status == "open" and p.cluster_id is None) else (
@@ -438,16 +580,21 @@ def run_source(source_id: int, *, router=None, max_details: int | None = None, d
             .execution_options(synchronize_session=False)
         )
 
-        n = len(listing.drafts) if not listing.unchanged else int(src.avg_items or 0)
-        prev_avg = src.avg_items
-        src.avg_items = n if prev_avg is None else round(0.7 * prev_avg + 0.3 * n, 2)
+        # A suspicious run (see above) is no normal read. Until 2026-12-25 it was booked as one: its 0 pulled avg_items
+        # down until, a few empty runs later, one passed for normal and closed every job; consecutive_failures went
+        # back to 0, so an ATS source never reached the agent (it needs 3); and an llm_extract page kept the empty
+        # read's hash, so every later run read as "unchanged" and kept the old jobs open.
+        if not suspicious:
+            n = len(listing.drafts) if not listing.unchanged else int(src.avg_items or 0)
+            prev_avg = src.avg_items
+            src.avg_items = n if prev_avg is None else round(0.7 * prev_avg + 0.3 * n, 2)
         src.health = "degraded" if suspicious else "ok"
         src.health_reason = "complete listing returned 0 postings" if suspicious else None
-        src.consecutive_failures = 0
+        src.consecutive_failures = src.consecutive_failures + 1 if suspicious else 0
         src.last_run_at = src.last_ok_at = now
         if complete:
             src.last_full_listing_at = now
-        if listing.content_hash:
+        if listing.content_hash and not suspicious:
             src.content_hash = listing.content_hash
         if listing.recipe_patch and src.recipe:
             src.recipe = {**src.recipe, **listing.recipe_patch}

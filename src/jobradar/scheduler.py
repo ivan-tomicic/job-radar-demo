@@ -18,10 +18,16 @@ from jobradar.util import parse_dt, utcnow
 log = logging.getLogger(__name__)
 
 
-@contextmanager
 def tick_lock():
-    """Non-blocking cross-process lock (fcntl on macOS/Linux, msvcrt on Windows). Yields False if already held."""
-    fh = open(data_dir() / "tick.lock", "a+")  # noqa: SIM115 - closed in finally
+    """The tick's lock: `with tick_lock() as got:`; False when another tick (or a restore) holds it."""
+    return file_lock("tick.lock")
+
+
+@contextmanager
+def file_lock(name: str):
+    """Non-blocking cross-process lock on data/<name> (fcntl on macOS/Linux, msvcrt on Windows). Yields False if
+    already held."""
+    fh = open(data_dir() / name, "a+")  # noqa: SIM115 - closed in finally
     try:
         if os.name == "nt":
             import msvcrt
@@ -78,19 +84,26 @@ def tick(*, max_sources: int = 12, use_claude: bool = True, notify: bool = True)
                 log.exception("source %s crashed", sid)
                 report["sources"].append((str(sid), f"crash: {e}", 0, 0, 0))
 
+        # Every step below is guarded: one failing step must never stop the ones after it (until 2026-12-25 the
+        # emails, the market step and monthly discovery weren't: a job title with a line break, or an expired Claude
+        # login on discovery day, would have stopped publishing and backups on every tick).
+
         # 2. recipe learning / repairs (phase 2) — bounded by the daily agent-session cap
         try:
             from jobradar.careers.learn import process_learning_queue
 
             report["learned"] = process_learning_queue(max_sessions=2) if use_claude else None
-        except ImportError:
-            pass
+        except Exception:  # noqa: BLE001
+            log.exception("recipe learning failed")
 
         # 3. Claude triage + rating
         if use_claude:
-            from jobradar.pipeline.llm_queue import drain
+            try:
+                from jobradar.pipeline.llm_queue import drain
 
-            report["claude"] = drain(max_triage_batches=6, max_rating_batches=4)
+                report["claude"] = drain(max_triage_batches=6, max_rating_batches=4)
+            except Exception:  # noqa: BLE001
+                log.exception("Claude triage/rating failed")
             # cover letters for the strong matches, before their alert goes out (so it can carry them)
             try:
                 from jobradar.cover_letters import process_queue
@@ -101,14 +114,24 @@ def tick(*, max_sources: int = 12, use_claude: bool = True, notify: bool = True)
 
         # 4. notifications
         if notify:
-            report["notified"]["instant"] = notifier.send_instant_alerts()
-            report["notified"]["baseline"] = notifier.send_baseline_digest()
-            sched = config().schedule
-            now_local = _local_now()
-            with session_scope() as s:
-                last = parse_dt(get_state(s, "digest").get("last_at"))
-            if now_local.hour >= sched.digest_hour and (last is None or (utcnow() - last).total_seconds() > 20 * 3600):
-                report["notified"]["digest"] = notifier.send_daily_digest()
+            try:
+                report["notified"]["instant"] = notifier.send_instant_alerts()
+            except Exception:  # noqa: BLE001
+                log.exception("instant alerts failed")
+            try:
+                report["notified"]["baseline"] = notifier.send_baseline_digest()
+            except Exception:  # noqa: BLE001
+                log.exception("baseline digest failed")
+            try:
+                sched = config().schedule
+                now_local = _local_now()
+                with session_scope() as s:
+                    last = parse_dt(get_state(s, "digest").get("last_at"))
+                due = last is None or (utcnow() - last).total_seconds() > 20 * 3600
+                if now_local.hour >= sched.digest_hour and due:
+                    report["notified"]["digest"] = notifier.send_daily_digest()
+            except Exception:  # noqa: BLE001
+                log.exception("daily digest failed")
             try:  # letters written after their job's email went out arrive in their own email
                 report["notified"]["letters"] = notifier.send_letter_emails()
             except Exception:  # noqa: BLE001
@@ -132,14 +155,14 @@ def tick(*, max_sources: int = 12, use_claude: bool = True, notify: bool = True)
             from jobradar.market import maybe_snapshot_and_report
 
             report["market"] = maybe_snapshot_and_report(_local_now())
-        except ImportError:
-            pass
-        try:
+        except Exception:  # noqa: BLE001
+            log.exception("market snapshot/report failed")
+        try:  # not marked done when it fails: tried again on the next tick
             from jobradar.discovery.monthly import maybe_run_monthly_discovery
 
             report["discovery"] = maybe_run_monthly_discovery(_local_now(), use_claude=use_claude)
-        except ImportError:
-            pass
+        except Exception:  # noqa: BLE001
+            log.exception("monthly discovery failed")
         try:  # every 3 weeks at night: firms new in the court register become candidates for the backlog above
             from jobradar.discovery.sudreg import maybe_import_register
 
@@ -148,10 +171,12 @@ def tick(*, max_sources: int = 12, use_claude: bool = True, notify: bool = True)
         except Exception:  # noqa: BLE001 - discovery must never stop the tick
             log.exception("court register import failed")
         try:
-            from jobradar.backup import maybe_backup
+            from jobradar.backup import maybe_backup, save_env
 
             if (path := maybe_backup()) is not None:
                 report["backup"] = str(path)
+            elif (env_copy := save_env()) is not None:  # a backup copies .env itself
+                report["env_copy"] = str(env_copy)
         except Exception:  # noqa: BLE001 - a failed backup must never stop the tick
             log.exception("database backup failed")
 

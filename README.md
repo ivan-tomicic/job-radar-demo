@@ -34,6 +34,7 @@ recipe plus notes for its future self, and the recipe then runs daily with zero 
 | Posao.hr | IT category RSS each run + a daily full listing |
 | Joberty | its public JSON API (Croatia) |
 | Workable job search | jobs.workable.com, Croatia: every company hiring through Workable, including ones nobody added |
+| CyberSecurityJobsite | cybersecurityjobsite.com's Croatia page: security jobs, nearly all copies of ads posted elsewhere, joined to the original by the link they carry |
 | Company careers pages | ~70 seeded Croatian employers, ~480 from public lists (itjobscroatia.com companies, ICTbusiness top 100, WHOISWHOINIT top 1000), companies harvested from the boards, and optionally Joberty's company directory and small IT firms from the court register (Claude keeps the relevant ones). ATS boards (Greenhouse, Lever, Workable, BambooHR, Teamtailor, Recruitee, SmartRecruiters, Personio, Ashby, Workday, Breezy, Pinpoint, TalentLyft) via their public feeds; everything else via a cheap Haiku reader, upgraded to an agent-learned recipe when needed |
 | Remote EU (optional mode) | LinkedIn remote, Remote OK, We Work Remotely, Himalayas, Jobicy, Remotive, HN "Who is hiring" |
 
@@ -51,7 +52,8 @@ fetch: everything goes through BrightData / Firecrawl (budgeted, cached, ledgere
 - **Closing & reposts.** Complete listings close postings that disappear; a posting that comes back is flagged as a
   repost (an "actively hiring" signal). Postings open for more than 75 days, or titled "open application", are
   evergreen and never alert.
-- **Dedup.** The same job on MojPosao, Posao.hr and LinkedIn becomes one job showing every place it's posted.
+- **Dedup.** The same job on MojPosao, Posao.hr and LinkedIn becomes one job showing every place it's posted. A
+  board's copy that links to the original ad joins that ad's job, however it names the employer.
 - **Rating.** Haiku 5.5 screens every new IT posting cheaply. Opus 5.5 rates the shortlist from 1 to 10 on tech
   fit, role, seniority, location, remote, salary, company, growth and languages. It also gives a verdict, a short
   "why", highlights and red flags. The overall score is a weighted average using your weights, bounded by the
@@ -277,7 +279,9 @@ background agent.
 
 All of them are gitignored, so a fork never publishes your CV or keys. The database is backed up weekly to
 `data/backups` (newest 8 kept); point `backup.dir` in `config.yaml` at a synced folder (Google Drive, Dropbox,
-iCloud, OneDrive) for off-machine copies. `uv run jobradar backup` / `restore` do it by hand.
+iCloud, OneDrive) for off-machine copies. `uv run jobradar backup` / `restore` do it by hand. The backup folder also
+keeps a copy of `.env`, updated when it changes, since its keys aren't in the database: a synced folder then holds
+your keys too.
 
 **Moving to another machine:** take `uv run jobradar backup` on the old one, set up the new one (steps 1–4), copy
 over `.env`, `profile.yaml`, `config.yaml` and your letters, run `uv run jobradar restore <backup file>`, then

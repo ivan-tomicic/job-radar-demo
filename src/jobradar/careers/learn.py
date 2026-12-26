@@ -11,20 +11,25 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.orm import aliased
 
 from jobradar.agent.runner import ClaudeDeferred, run_claude, runs_today
 from jobradar.ats.detect import detect_all
 from jobradar.careers.cleaner import clean_html, links
-from jobradar.careers.executor import execute_recipe
-from jobradar.db.models import Company, LLMTask, Playbook, Source, SourceRun
+from jobradar.careers.executor import RecipeError, execute_recipe, run_llm_extract
+from jobradar.db.models import Company, JobCluster, LLMTask, Playbook, Posting, Source, SourceRun
 from jobradar.db.session import session_scope
+from jobradar.fetch.types import BudgetExceeded
+from jobradar.pipeline.dedup import is_evergreen_title
 from jobradar.pipeline.ingest import board_target, enqueue, retire_source
-from jobradar.settings import config
+from jobradar.pipeline.prefilter import scope_prefilter, title_prefilter
+from jobradar.settings import config, load_profile
 from jobradar.sources.base import RunContext
-from jobradar.util import utcnow
+from jobradar.util import parse_dt, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +52,9 @@ You don't write code. You write a RECIPE (JSON) that the tool's executor interpr
    Use when the page loads jobs from a JSON endpoint (look at api_urls, inline state, script bundles via grep_resource).
    Field specs are dotted paths into each item, or a URL template with {placeholders}. Optional fields:
    "department", "employment_type", "valid_through" (the application deadline).
+   An offset API pages with {"param":"from","start":0,"step":<page size>,"total_items_path":"data.total"}.
+   {"join":[spec, "Requirements:\\n{reqs}", ...],"sep":"\\n\\n"} builds a field from several parts and leaves the
+   empty ones out (a list of strings is one bullet a line): a description kept in separate fields, a location.
 3. {"type":"jsonld","list_url":...,"link_pattern":"<regex for job links>","render":false,"max_links":60}
    Use when each job page has schema.org JobPosting JSON-LD (fetch_page reports jsonld_jobpostings).
 4. {"type":"html_css","list_url":...,"render":false,"item_selector":"<css for one job card>",
@@ -56,9 +64,17 @@ You don't write code. You write a RECIPE (JSON) that the tool's executor interpr
    Selector specs: {"sel": css or "." for the card itself, "attr": optional attribute, "regex": optional capture}.
    Optional card fields with the same specs: "id", "description", "posted_at" (a date: worth having, old postings stop
    alerting), "employment_type", "department". Without "detail", the tool reads each job's page main content itself.
+   A "load more" button that POSTs a form (WordPress admin-ajax): "list_url" is the endpoint, "method":"POST",
+   "body":"action=...&filter%5Blocation%5D%5B%5D=croatia", "base_url" the site, "pagination":{"param":"page",
+   "in":"body","start":1,"max_pages":10}; add "html_path":"posts" when the answer is JSON holding the cards' HTML.
 5. {"type":"llm_extract","url":...,"render":false,"main_selector":"main"} — last resort for irregular pages: the tool
-   re-reads the page with a small model, but only when its text changes.
+   re-reads the page with a small model, but only when its text changes. It reads one page and only its first 60,000
+   characters (a longer page never closes a job), so never use it for a paginated, "load more" or long list.
 Set "render": true only when the content is missing from the raw HTML (JS-rendered); rendering is slower and pricier.
+A multinational's list: use the site's own country filter (?location=croatia, a country facet in its API) and add
+"country":"Croatia" to the recipe, so multi-country cards count as Croatian. Never read a worldwide list whole.
+When the list can't be filtered (an ATS board, an API without a country parameter), read it all and add
+"keep_country":"Croatia": only jobs in Croatia (by country or location text) are kept.
 
 Rules:
 - Every fetch costs money. Start from the memory below, think before fetching, avoid re-fetching.
@@ -197,7 +213,8 @@ class _Session:
             src.memory_notes = ((src.memory_notes or "") + f"\n\n{stamp}{notes}").strip()[-6000:]
             src.health, src.health_reason, src.consecutive_failures = "ok", None, 0
             src.next_run_at = utcnow()
-            if recipe.get("type") == "ats":  # promote to a native ATS source
+            # promote to a native ATS source, unless only one country's jobs are kept: the recipe does that filtering
+            if recipe.get("type") == "ats" and not recipe.get("keep_country"):
                 src.adapter = recipe["ats"]
                 src.kind = "ats"
                 src.config = {**(src.config or {}), **recipe.get("config", {})}
@@ -217,7 +234,9 @@ class _Session:
     def mark_no_jobs_page(self, reason: str, notes: str = "") -> dict:
         with session_scope() as s:
             src = s.get(Source, self.source_id)
-            src.health, src.health_reason, src.enabled = "no_jobs_page", reason[:500], False
+            # Its open ads close too: no read of the page would ever close them (gauss.hr's 5 ads stayed open until
+            # 2026-12-22).
+            retire_source(s, src, reason, health="no_jobs_page")
             src.memory_notes = ((src.memory_notes or "") + f"\n\n[{utcnow():%Y-%m-%d}] no jobs page: {reason}. {notes}").strip()[-6000:]
         self.outcome = "no_jobs_page"
         return {"ok": True}
@@ -293,8 +312,11 @@ def learn_source(source_id: int, *, router=None, max_fetches: int = 25, repair: 
     with session_scope() as s:
         src = s.get(Source, source_id)
         memory = _memory(s, src)
+        quiet = bool(src.recipe) and (src.health_reason or "").startswith(QUIET_FLAG)
+        before = src.health
         src.health = "learning"
-    task = ("This source's recipe stopped working. Repair it, starting from your notes." if repair
+    task = (QUIET_TASK if quiet else
+            "This source's recipe stopped working. Repair it, starting from your notes." if repair
             else "Learn how to list this company's open positions.")
     servers, allowed = _tools(sess)
     try:
@@ -303,8 +325,10 @@ def learn_source(source_id: int, *, router=None, max_fetches: int = 25, repair: 
                          mcp_servers=servers, allowed_tools=allowed, source_id=source_id)
         summary = res.text[-1500:]
     except ClaudeDeferred:
+        # As it was: a source with a recipe keeps being read while the session waits (a usage window, or Claude
+        # unavailable for days after its login expired); "needs_learning" would stop that.
         with session_scope() as s:
-            s.get(Source, source_id).health = "needs_learning"
+            s.get(Source, source_id).health = before if before not in (None, "learning") else "needs_learning"
         raise
     except Exception as e:  # noqa: BLE001
         summary = f"agent error: {e}"
@@ -316,14 +340,167 @@ def learn_source(source_id: int, *, router=None, max_fetches: int = 25, repair: 
     return {"outcome": sess.outcome or "unresolved", "fetches": sess.fetches, "summary": summary}
 
 
+# ------------------------------------------------------------------ empty careers pages that may not be empty
+# A recipe that finds nothing is trusted when it is allowed to ("allow_empty", set by the agent when the company had no
+# openings) or when it never listed much: nothing would notice it going blind. Two checks do.
+
+QUIET_FLAG = "lists no job, but "
+QUIET_TASK = ("This source's recipe lists no job, but there are signs that the company is hiring (see Health in the "
+              "memory). Check the careers page: if the recipe misses jobs the page lists, fix it. If the page really "
+              "lists none (the job is only on job boards, or what was seen isn't an open job), save the recipe again "
+              "unchanged, with allow_empty, and note what you checked.")
+BOARD_JOB_DAYS = 30  # a board's job at the company first seen this recently says the company is hiring
+QUIET_CHECK_DAYS = 30  # each empty careers page is read by Claude about once a month
+QUIET_CHECKS_PER_DAY = 4
+
+
+def _empty_careers_sources(s) -> list[Source]:
+    """Enabled careers sources whose working recipe lists nothing right now."""
+    listed = select(Posting.id).where(Posting.source_id == Source.id, Posting.status == "open").exists()
+    return [src for src in s.scalars(select(Source).where(Source.kind == "careers", Source.enabled.is_(True),
+                                                          Source.health == "ok", ~listed)) if src.recipe]
+
+
+def _flag_quiet(src: Source, reason: str) -> None:
+    """Send the source to the recipe agent. Its next regular run would set it back to "ok" first, so that run waits."""
+    src.health, src.health_reason = "degraded", (QUIET_FLAG + reason)[:500]
+    src.next_run_at = max(src.next_run_at or utcnow(), utcnow() + timedelta(days=2))
+    src.config = {**(src.config or {}), "empty_flagged_at": utcnow().isoformat()}
+
+
+def flag_contradicted_sources() -> list[str]:
+    """Empty careers sources of companies that a job board shows hiring for IT, and no careers or ATS source lists that
+    job: Plavi Tim's recipe (its Taleo feed filtered by a keyword) saw nothing while LinkedIn had its IT job from
+    2026-12-15. Each board job flags its source once, and a source at most once a month: Jobgether, an aggregator,
+    posts other firms' jobs on LinkedIn under its own name every few days, and its page rightly lists none of them.
+    The agent decides."""
+    since = utcnow() - timedelta(days=BOARD_JOB_DAYS)
+    looked = utcnow() - timedelta(days=QUIET_CHECK_DAYS)
+    flagged: list[str] = []
+    with session_scope() as s:
+        empty = _empty_careers_sources(s)
+        if not empty:
+            return flagged
+        mine, mine_src = aliased(Posting), aliased(Source)
+        tracked = select(mine.id).join(mine_src, mine_src.id == mine.source_id).where(
+            mine.cluster_id == JobCluster.id, mine.status == "open", mine_src.kind.in_(("careers", "ats"))).exists()
+        rows = s.execute(
+            select(JobCluster.id, JobCluster.title, JobCluster.company_id, JobCluster.company_norm,
+                   JobCluster.first_seen_at, Source.name)
+            .join(Posting, Posting.cluster_id == JobCluster.id).join(Source, Source.id == Posting.source_id)
+            .where(JobCluster.status == "open", JobCluster.prefilter_pass.is_(True),
+                   JobCluster.is_evergreen.is_not(True), JobCluster.first_seen_at >= since,
+                   Posting.status == "open", Source.kind == "board", ~tracked)
+            .order_by(JobCluster.first_seen_at, JobCluster.id)).all()
+        jobs: dict[object, list] = {}
+        for r in rows:
+            for key in ((r.company_id and ("id", r.company_id)), ("norm", r.company_norm)):
+                if key and r not in jobs.setdefault(key, []):
+                    jobs[key].append(r)
+        for src in empty:
+            if src.company is None:
+                continue
+            flagged_at = parse_dt((src.config or {}).get("empty_flagged_at"))
+            if flagged_at and flagged_at > looked:
+                continue
+            done = set((src.config or {}).get("empty_page_checks") or [])
+            hit = next((r for r in jobs.get(("id", src.company.id), []) + jobs.get(("norm", src.company.norm_name), [])
+                        if r.id not in done), None)
+            if hit is None:
+                continue
+            src.config = {**(src.config or {}), "empty_page_checks": sorted(done | {hit.id})}
+            _flag_quiet(src, f"{hit.name} has had its IT job “{hit.title}” since {hit.first_seen_at:%Y-%m-%d} "
+                             f"(job #{hit.id})")
+            flagged.append(src.key)
+    for key in flagged:
+        log.info("%s: empty, but a job board shows the company hiring: sent to the recipe agent", key)
+    return flagged
+
+
+def _wanted(d, recipe: dict, mode: str | None, profile_mode: str) -> bool:
+    """A job the source should be listing: IT, not an open application, where the profile looks for work, and in the
+    recipe's one country if it keeps one (a worldwide page read for its Croatian jobs)."""
+    keep = str(recipe.get("keep_country") or "").lower()
+    if keep and not (str(d.country or "").lower() == keep or keep in (d.location or "").lower()):
+        return False
+    return (title_prefilter(d.title, d.tags)[0] and not is_evergreen_title(d.title)
+            and scope_prefilter(country=d.country, remote_type=d.remote_type, mode=mode or "hr",
+                                profile_mode=profile_mode)[0])
+
+
+def verify_quiet_pages(max_checks: int = 1, *, router=None) -> list[tuple[str, str]]:
+    """Claude reads an empty careers page whose recipe follows selectors or an API (it can't notice a page that moved
+    on), about once a month, at most a few a day. A page naming IT jobs flags its source for the recipe agent: the
+    jobs only on a company's own site are the ones with the fewest applicants."""
+    from jobradar.fetch.router import default_router
+    from jobradar.pipeline.notify import get_state, set_state
+
+    today = utcnow().date().isoformat()
+    cutoff = utcnow() - timedelta(days=QUIET_CHECK_DAYS)
+    with session_scope() as s:
+        st = get_state(s, "quiet_page_checks")
+        used = int(st.get("n") or 0) if st.get("day") == today else 0
+        if used >= QUIET_CHECKS_PER_DAY:
+            return []
+        todo = []
+        for src in _empty_careers_sources(s):
+            r, cfg = src.recipe or {}, src.config or {}
+            if r.get("type") not in ("html_css", "json_api", "jsonld"):
+                continue  # an llm_extract page is read by Claude whenever it changes
+            checked = parse_dt(cfg.get("empty_verified_at"))
+            if checked and checked > cutoff:
+                continue
+            url = (cfg.get("careers_url") or (src.company.careers_url if src.company else None)
+                   or (r.get("list_url") if r.get("type") != "json_api" else None))
+            if url:
+                todo.append((checked or datetime.min, src.id, src.key, url,
+                             src.company.name if src.company else src.name, r, src.mode))
+    todo = sorted(todo)[:max(0, min(max_checks, QUIET_CHECKS_PER_DAY - used))]
+    if not todo:
+        return []
+    router = router or default_router()
+    profile_mode = load_profile().mode
+    out: list[tuple[str, str]] = []
+    for _, sid, key, url, company, r, mode in todo:
+        ctx = RunContext(router=router, source_key=key, source_id=sid, config={"company_name": company}, priority=30)
+        try:
+            listing = run_llm_extract(ctx, {"type": "llm_extract", "url": url, "render": bool(r.get("render")),
+                                            "escalate": False})
+            titles = [d.title for d in listing.drafts if _wanted(d, r, mode, profile_mode)]
+            verdict = f"names {len(titles)} IT job(s)" if titles else "no IT job"
+        except (ClaudeDeferred, BudgetExceeded) as e:
+            log.info("empty-page checks stopped: %s", e)
+            break
+        except RecipeError as e:
+            titles, verdict = [], f"unreadable: {e}"
+        except Exception as e:  # noqa: BLE001 - checked again next month
+            titles, verdict = [], f"error: {type(e).__name__}: {e}"
+        with session_scope() as s:
+            src = s.get(Source, sid)
+            src.config = {**(src.config or {}), "empty_verified_at": utcnow().isoformat()}
+            listed = s.scalar(select(Posting.id).where(Posting.source_id == sid, Posting.status == "open").limit(1))
+            if titles and src.enabled and src.health == "ok" and listed is None:
+                shown = "; ".join(f"“{t}”" for t in titles[:3]) + (" …" if len(titles) > 3 else "")
+                _flag_quiet(src, f"Claude reading its careers page ({url}) on {utcnow():%Y-%m-%d} found "
+                                 f"{len(titles)} IT job(s): {shown}")
+            st = get_state(s, "quiet_page_checks")
+            n = (int(st.get("n") or 0) if st.get("day") == today else 0) + 1
+            set_state(s, "quiet_page_checks", {"day": today, "n": n})
+        out.append((key, verdict))
+        log.info("%s: empty page checked: %s", key, verdict)
+    return out
+
+
 def enqueue_repairs(cooldown_days: int = 3) -> int:
     """Careers sources that need (re)learning get an agent session — at most one per source every few days."""
-    from datetime import timedelta
-
     from jobradar.db.models import AgentRun
 
     n = 0
     cutoff = utcnow() - timedelta(days=cooldown_days)
+    try:
+        flag_contradicted_sources()
+    except Exception:  # noqa: BLE001 - a check must never stop the repairs
+        log.exception("checking empty careers sources against the job boards failed")
     with session_scope() as s:
         recent = set(s.scalars(select(AgentRun.source_id).where(AgentRun.kind == "learn", AgentRun.started_at >= cutoff)))
         for src in s.scalars(select(Source).where(Source.kind.in_(("careers", "ats")), Source.enabled.is_(True),
@@ -343,6 +520,10 @@ def enqueue_repairs(cooldown_days: int = 3) -> int:
 def process_learning_queue(max_sessions: int = 2) -> dict:
     cfg = config().claude
     done: list[tuple[str, str]] = []
+    try:
+        verify_quiet_pages()
+    except Exception:  # noqa: BLE001 - a check must never stop the repairs
+        log.exception("empty careers page check failed")
     enqueue_repairs()
     for _ in range(max_sessions):
         if runs_today("learn") >= cfg.max_agent_sessions_per_day:

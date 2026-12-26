@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from jobradar.db.models import Company
 from jobradar.db.session import session_scope
-from jobradar.util import clean_text, domain_of, norm_company, strip_accents, utcnow
+from jobradar.util import clean_text, domain_of, join_url, norm_company, strip_accents, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -91,7 +91,9 @@ def parse_itjobscroatia(html: str, base: str = LISTS["itjobscroatia"]) -> list[C
 
 def itjobscroatia_website(profile_html: str, profile_url: str) -> str | None:
     for a in LexborHTMLParser(profile_html).css("a[href]"):
-        href = urljoin(profile_url, a.attributes.get("href") or "")
+        href = join_url(profile_url, a.attributes.get("href") or "")
+        if href is None:
+            continue
         d = domain_of(href) or ""
         if href.startswith("http") and d and not re.search(
                 r"itjobscroatia|linkedin|facebook|instagram|twitter|x\.com|youtube|google|apple|tiktok|glassdoor", d):

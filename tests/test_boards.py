@@ -230,3 +230,34 @@ def test_workable_search_pages_and_drafts():
     router = FakeRouter({r"pageToken=": "workable/search_croatia_p2.json", r"location=Croatia$": "workable/search_croatia_p1.json"})
     inc = WorkableSearchAdapter().listing(RunContext(router=router, source_key="workablejobs:hr", known_ids=known))
     assert len(router.calls) == 1 and not inc.complete
+
+
+def test_cybersecurityjobsite_pages_and_detail():
+    from jobradar.sources.boards import CyberSecurityJobsiteAdapter, _csj_salary
+
+    router = FakeRouter({r"/jobs/croatia/$": "cybersecurityjobsite/croatia_p1.html",
+                         r"/jobs/croatia/2/$": "cybersecurityjobsite/croatia_p2.html",
+                         r"/job/5586339/": "cybersecurityjobsite/job_5586339.html"})
+    ad, key = CyberSecurityJobsiteAdapter(), "cybersecurityjobsite:hr"
+    listing = ad.listing(RunContext(router=router, source_key=key, config={"path": "/jobs/croatia/"}))
+    assert len(router.calls) == 2 and listing.complete and len(listing.drafts) == 22, "two pages: 'Found 22 jobs'"
+    rl = next(d for d in listing.drafts if d.external_id == "5586339")
+    assert rl.url == "https://www.cybersecurityjobsite.com/job/5586339/senior-security-engineer/"
+    assert (rl.title, rl.company_name) == ("Senior Security Engineer", "ReversingLabs")
+    assert (rl.city, rl.country) == ("Zagreb", "Croatia")
+    assert (rl.salary_min, rl.salary_currency, rl.salary_period) == (2123.0, "EUR", "month")
+    assert rl.raw == {"backfill": True}, "a copy of an ad posted elsewhere"
+    assert all(d.posted_at is not None for d in listing.drafts), "'39 days ago' becomes a date"
+    assert not any(d.salary_text for d in listing.drafts if d.salary_min is None), "'Competitive' is no salary"
+    epam = [d for d in listing.drafts if d.company_name == "EPAM"]
+    assert len(epam) == 10 and all((d.location, d.city, d.country) == ("Croatia", None, "Croatia") for d in epam)
+
+    d = ad.detail(RunContext(router=router, source_key=key), rl)
+    assert d.details_complete and len(d.description) > 3000 and "threat intelligence" in d.description
+    assert d.apply_url == "https://apply.workable.com/j/0F8F5C6D50", "the original ad, which dedup joins it to"
+    assert (d.posted_at.date().isoformat(), d.expires_at.date().isoformat()) == ("2026-11-10", "2027-01-13")
+    assert d.employment_type == "Permanent" and d.tags == ["Security Engineer"]
+
+    assert _csj_salary("£40,000 - £50,000 per annum") == (40000.0, 50000.0, "GBP", "year")
+    assert _csj_salary("€50k - €60k") == (50000.0, 60000.0, "EUR", None)
+    assert _csj_salary("Competitive") == (None, None, None, None)

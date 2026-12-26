@@ -37,6 +37,7 @@
   --info: #0ea5e9;
   --info-ink: #0369a1;
   --info-soft: #e6f3fb;
+  --violet: #6d28d9;
   --violet-ink: #6d28d9;
   --violet-soft: #f2edfd;
   --pink: #d946ef;
@@ -99,6 +100,7 @@
   --info: #38bdf8;
   --info-ink: #6cc4f5;
   --info-soft: rgba(56, 189, 248, .12);
+  --violet: #7c3aed;
   --violet-ink: #c4b5fd;
   --violet-soft: rgba(167, 139, 250, .14);
   --pink: #e879f9;
@@ -398,9 +400,16 @@ a.badge:hover { text-decoration: none; filter: brightness(.97); }
 .badge.info { background: var(--info-soft); color: var(--info-ink); }
 .badge.accent { background: var(--accent-soft); color: var(--accent-ink); }
 .badge.violet { background: var(--violet-soft); color: var(--violet-ink); }
+.badge.violet.solid { background: var(--violet); color: #fff; }
 .badge.outline { background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong); color: var(--muted); }
 .badge.sq { border-radius: 6px; }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+
+/* above a job's title: it's on the company's own website (the company_site macro) */
+.site-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 7px; font-size: 12.5px; color: var(--muted); }
+.site-line .badge { font-weight: 650; }
+.site-line a { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--violet-ink); }
+.site-line a .icon { width: 13px; height: 13px; }
 
 .health { display: inline-flex; align-items: center; gap: 7px; font-weight: 550; font-size: 13px; white-space: nowrap; text-transform: capitalize; }
 .health .dot { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent); }
@@ -685,7 +694,7 @@ td.err { color: var(--bad-ink); }
 .no-rows td { text-align: center; color: var(--muted); padding: 40px; }
 .zero { color: var(--faint); }
 
-/* ------------------------------------------------------------------ market charts */
+/* ------------------------------------------------------------------ charts (market, usage, sources; static/charts.js) */
 .chart-card .card-head { margin-bottom: 8px; }
 .chart { position: relative; height: 240px; }
 .chart.tall { height: 400px; }
@@ -696,7 +705,7 @@ td.err { color: var(--bad-ink); }
 .data-table td, .data-table th { padding: 7px 10px; }
 .chart-sub { margin: 3px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 10px; font-size: 12px; color: var(--text-2); }
-.chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.chart-legend > span { display: inline-flex; align-items: center; gap: 6px; }
 .chart-legend i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 /* the key to the dashed lines on the open-jobs chart (changes in what Job Radar tracks) */
 .chart-events { margin-top: 12px; font-size: 12px; color: var(--muted); }
@@ -707,6 +716,37 @@ td.err { color: var(--bad-ink); }
   background: var(--text-2); color: var(--surface); font-size: 10.5px; font-weight: 600; }
 .chart-events .ev-day { color: var(--muted); font-variant-numeric: tabular-nums; }
 .chart-card.as-table .chart-events, .chart-card.as-table .chart-legend { display: none; }
+.chart.short { height: 132px; }
+/* two charts over the same rows, side by side (usage: what a channel costs | what it finds) */
+.chart-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; }
+.chart-pair h3 { margin: 0 0 4px; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.chart-card.as-table .chart-pair { display: none; }
+@media (max-width: 720px) { .chart-pair { grid-template-columns: 1fr; } }
+/* the "go together" heatmap: an HTML table, a cell per pair of technologies, darker = more jobs asking for both.
+   The darkest step (55%) keeps the text at >= 4.5:1 in both themes. */
+.chart.heat-wrap { height: auto; overflow-x: auto; padding-bottom: 2px; }
+.heat { width: auto; border-collapse: separate; border-spacing: 2px; font-size: 12px; }
+.heat th, .heat td { padding: 0; border: 0; background: none; text-transform: none; letter-spacing: 0; }
+.heat thead th { vertical-align: bottom; padding: 0 0 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.heat thead th span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; }
+.heat tbody th { padding: 0 10px 0 0; text-align: right; font-size: 12.5px; font-weight: 500; color: var(--text-2); }
+.heat tbody th .n { margin-left: 6px; color: var(--faint); font-weight: 400; font-variant-numeric: tabular-nums; }
+.heat .mine { color: var(--text); font-weight: 700; }
+.heat td, .heat tbody tr:hover td {
+  width: 34px; min-width: 34px; height: 28px; text-align: center; vertical-align: middle; border-radius: 4px;
+  color: var(--text); font-variant-numeric: tabular-nums; cursor: default;
+  background: color-mix(in srgb, var(--series-1) calc(var(--v, 0) * 55%), var(--surface-2));
+}
+.heat td:hover { box-shadow: inset 0 0 0 2px var(--text-2); }
+.heat td.self, .heat tbody tr:hover td.self { background: none; box-shadow: none; }
+.chart-legend i.heat-scale { width: 30px; border: 1px solid var(--border);
+  background: linear-gradient(90deg, var(--surface-2), color-mix(in srgb, var(--series-1) 55%, var(--surface-2))); }
+/* the biggest employers Job Radar reads only through job boards (sources page) */
+.chart-card h3.list-title { margin: 18px 0 4px; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.unwatched { margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.unwatched li { display: flex; align-items: baseline; gap: 10px; padding: 6px 0; border-top: 1px solid var(--border); }
+.unwatched .n { min-width: 26px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.unwatched .why { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
 
 /* ------------------------------------------------------------------ usage */
 .account { display: flex; flex-direction: column; gap: 14px; }

@@ -21,6 +21,8 @@ from sqlalchemy import func, select
 from jobradar.db.models import Company, LLMTask, Source
 from jobradar.db.session import session_scope
 from jobradar.discovery.lists import Candidate, existing_match
+from jobradar.fetch.ledger import Ledger
+from jobradar.fetch.types import BudgetExceeded, ProviderNotConfigured
 from jobradar.settings import config
 from jobradar.util import domain_of, utcnow
 
@@ -173,7 +175,7 @@ def triage_batch(*, size: int = 30) -> dict:
     return {"triaged": kept + dropped, "kept": kept, "dropped": dropped}
 
 
-def _note(notes: str | None, key: str, value: str) -> str:
+def _note(notes: str | None, key: str, value: str | int) -> str:
     try:
         data = json.loads(notes) if notes else {}
         if not isinstance(data, dict):
@@ -185,6 +187,11 @@ def _note(notes: str | None, key: str, value: str) -> str:
 
 
 # ------------------------------------------------------------------ careers-page lookups
+LOOKUP_TRIES = 3  # a company whose lookup keeps raising is given up after this many ticks
+LOOKUP_PRIORITY = 40  # the finder's requests: below the boards, so they stop at the soft budget limit
+SKIPPED = "skipped"  # a lookup our own budget stopped: not counted, not given up, tried again later
+
+
 def discover_batch(*, limit: int, workers: int = 5, router=None) -> list[tuple[str, str]]:
     """Look up the careers page of kept companies that were never checked (list imports first, by relevance)."""
     from jobradar.discovery.finder import apply_finder_result, find_careers
@@ -207,9 +214,11 @@ def discover_batch(*, limit: int, workers: int = 5, router=None) -> list[tuple[s
             res = find_careers(website, router, use_firecrawl_map=not small, guess_paths=not small,
                                expect_name=name if from_email else None)
             what = apply_finder_result(cid, res)
+        except (BudgetExceeded, ProviderNotConfigured) as e:  # ours, not the company's: it stays in the queue
+            return name, f"{SKIPPED}: {e}"
         except Exception as e:  # noqa: BLE001 - one company must never stop the batch
             log.warning("discovery %s failed: %s", name, e)
-            return name, f"error: {type(e).__name__}"
+            return name, _lookup_failed(cid, e)
         if what == "not_found" and "site unreachable" in res.note and _looks_dead(res.note):
             with session_scope() as s:
                 co = s.get(Company, cid)
@@ -220,6 +229,23 @@ def discover_batch(*, limit: int, workers: int = 5, router=None) -> list[tuple[s
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         return list(pool.map(one, todo))
+
+
+def _lookup_failed(cid: int, e: Exception) -> str:
+    """Count a lookup that raised. After LOOKUP_TRIES the company leaves the queue (careers_checked_at is set, the
+    error is in its notes): it heads the queue by relevance, so retrying it forever takes a slot in every tick."""
+    with session_scope() as s:
+        co = s.get(Company, cid)
+        try:
+            tries = int(json.loads(co.notes or "{}").get("lookup_failures", 0)) + 1
+        except (ValueError, TypeError, AttributeError):
+            tries = 1
+        co.notes = _note(co.notes, "lookup_failures", tries)
+        co.notes = _note(co.notes, "lookup_error", f"{utcnow():%Y-%m-%d} {type(e).__name__}: {e}"[:200])
+        if tries < LOOKUP_TRIES:
+            return f"error: {type(e).__name__}"
+        co.careers_checked_at = utcnow()
+        return f"error: {type(e).__name__} (gave up after {tries} tries)"
 
 
 def _looks_dead(note: str) -> bool:
@@ -276,9 +302,14 @@ def work_backlog(*, use_claude: bool = True, triage_per_tick: int = 1, lookups_p
         out["triage"] = f"deferred: {e}"
     room = min(lookups_per_tick, cfg.companies_per_day - state["lookups"])
     if room > 0:
-        done = discover_batch(limit=room)
-        state["lookups"] += len(done)
-        out["looked_up"] = done
+        try:  # lookups pause while BrightData is past its soft limit (they're low priority): the rest is for jobs
+            Ledger(config()).ensure("brightdata", 1.0, LOOKUP_PRIORITY)
+        except BudgetExceeded as e:
+            out["looked_up"] = f"paused: {e}"
+        else:
+            done = discover_batch(limit=room)
+            state["lookups"] += sum(1 for _, what in done if not what.startswith(SKIPPED))
+            out["looked_up"] = done
     with session_scope() as s:
         set_state(s, "discovery_backlog", state)
     return out or None
