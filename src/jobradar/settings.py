@@ -77,8 +77,14 @@ class BudgetConfig(BaseModel):
     # BrightData pay-as-you-go price above the monthly free tier, and the balance below which you get a warning.
     brightdata_price_per_1k: float = 1.5
     brightdata_low_balance_usd: float = 5.0
-    # Email when, at the last 3 days' pace, a provider limit (free requests, balance, the app's caps, the Firecrawl
-    # reserve) is reached within this many days, before it resets. Once per limit and period; 0 = off.
+    # Email when the BrightData balance lasts only this many days at the last 7 days' pace. Once, and again after you
+    # have added funds and it runs low again; 0 = off.
+    balance_alert_days: float = 7.0
+    # Other apps that spend the same balance: name -> their SQLite database, whose `usage` table (ts in UTC, units) is
+    # read (never written) to know the whole pace.
+    brightdata_shared_with: dict[str, str] = Field(default_factory=dict)
+    # Email when another provider limit (the free requests, the app's caps, the Firecrawl reserve) is reached within
+    # this many days, before it resets. Once per limit and period; 0 = off.
     runout_alert_days: float = 5.0
 
 

@@ -750,6 +750,10 @@ td.err { color: var(--bad-ink); }
 
 /* ------------------------------------------------------------------ usage */
 .account { display: flex; flex-direction: column; gap: 14px; }
+@media (min-width: 861px) { /* side by side: each part of a card on the same line as the other card's */
+  .accounts { row-gap: 14px; }
+  .accounts .account { display: grid; grid-template-rows: subgrid; grid-row: span var(--rows); align-items: start; }
+}
 .account .big { font-size: 26px; font-weight: 650; letter-spacing: -.025em; line-height: 1.1; }
 .kv { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; margin-bottom: 6px; }
 .kv span:first-child { color: var(--muted); }

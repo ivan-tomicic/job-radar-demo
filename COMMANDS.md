@@ -118,8 +118,8 @@ uv run jobradar status
 ```
 
 **Spend this month.** BrightData requests and Firecrawl credits used against your caps in `config.yaml`, plus the
-live accounts: BrightData balance and free requests left, Firecrawl plan credits left, the month's projection and
-expected bill. The Usage page in the dashboard shows the same. Weekly.
+live accounts: BrightData balance, how long it lasts and free requests left, Firecrawl plan credits left, the month's
+projection and expected bill. The Usage page in the dashboard shows the same. Weekly.
 
 ```sh
 uv run jobradar usage

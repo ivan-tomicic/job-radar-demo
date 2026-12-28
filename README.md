@@ -64,8 +64,10 @@ fetch: everything goes through BrightData / Firecrawl (budgeted, cached, ledgere
   application email, and a one-page PDF letter. Your own letters in `cover_letter_examples/` set the voice; every
   fact comes from your CV, and a second Opus pass checks each claim against the CV and the posting before the
   letter reaches you. Edit them, or write one for any job, on the dashboard.
-- **Provider limits.** An email when, at the last 3 days' pace, a BrightData or Firecrawl limit will be reached
-  within 5 days: the free requests, the balance, the app's monthly caps or the Firecrawl reserve.
+- **Provider limits.** An email when the BrightData balance will last only 7 more days at the last 7 days' pace,
+  counting other apps that use the same account if you list them (`budgets.brightdata_shared_with`), and another when a
+  different BrightData or Firecrawl limit will be reached within 5 days: the free requests, the app's monthly caps or
+  the Firecrawl reserve.
 
 ## What you need
 

@@ -428,16 +428,17 @@ def send_baseline_digest(force: bool = False, limit: int = 25) -> int:
 
 
 def send_provider_alerts(force: bool = False) -> int:
-    """Email when a BrightData/Firecrawl limit will be reached within `budgets.runout_alert_days` at the recent pace.
+    """Email when the BrightData balance lasts only `budgets.balance_alert_days` more days, or another BrightData/Firecrawl
+    limit will be reached within `budgets.runout_alert_days`, at the recent pace.
 
     Checked at most every 6 hours (the account APIs are free but slow); each limit is announced once per period
-    (month, or Firecrawl billing period). `force` checks now and repeats limits already announced. Returns how many
-    limits the email covered.
+    (month, or Firecrawl billing period), the balance once until funds are added. `force` checks now and repeats limits
+    already announced. Returns how many limits the email covered.
     """
     from jobradar.fetch.accounts import accounts
 
-    days = config().budgets.runout_alert_days
-    if days <= 0:
+    b = config().budgets
+    if max(b.balance_alert_days, b.runout_alert_days) <= 0:
         return 0
     now = utcnow()
     with session_scope() as s:
@@ -445,22 +446,41 @@ def send_provider_alerts(force: bool = False) -> int:
     checked = parse_dt(state.get("checked_at"))
     if not force and checked is not None and now - checked < timedelta(hours=6):
         return 0
+    if not force and now.day == 1 and now.hour < 3:  # BrightData may still count in the old month (on Dec 1 until 01:38 at most)
+        return 0
     sent: dict = dict(state.get("sent") or {})
     try:
         accs = accounts(max_age_s=0)
     except Exception:  # noqa: BLE001 - try again next time
         log.exception("provider account check failed")
         return 0
-    due = [r for a in accs for r in a.runouts if r.when - now <= timedelta(days=days) and (force or r.key not in sent)]
+    seen: dict = state.get("brightdata") or {}  # as last read
+    for a in accs:
+        if a.spendable_usd is None:
+            continue
+        # Running low is news again once funds were added. Otherwise only if a week after the email it lasts well over a week:
+        # the estimate alone jumps by days when it passes the 1st, with its new free requests.
+        told, week = parse_dt(sent.get("brightdata:balance")), timedelta(days=b.balance_alert_days)
+        longer = a.empty_on is None or a.empty_on - now > week + timedelta(days=2)
+        if a.spendable_usd > seen.get("spendable_usd", a.spendable_usd) + 1 or (told and now - told > week and longer):
+            sent.pop("brightdata:balance", None)
+        seen = {"at": now.isoformat(), "spendable_usd": a.spendable_usd, "held_usd": a.balance_usd - a.spendable_usd,
+                "empty_on": a.empty_on.isoformat() if a.empty_on else None, "pace": a.pace}
+    due = [r for a in accs for r in a.runouts
+           if r.within > 0 and r.when - now <= timedelta(days=r.within) and (force or r.key not in sent)]
     status = None
     if due:
-        due.sort(key=lambda r: r.when)
+        due.sort(key=lambda r: (r.key != "brightdata:balance", r.when))
         names = sorted({r.key.split(":")[0].replace("brightdata", "BrightData").replace("firecrawl", "Firecrawl")
                         for r in due})
         subject = f"[Job Radar] {' and '.join(names)} running low: first limit around {due[0].when:%b %d}"
-        intro = (f"At the last 3 days' pace, these limits are reached within {days:g} days. "
-                 "`uv run jobradar usage` shows the details.")
-        html = render("email/jobs.html", heading="Provider limits running low", intro=intro, cards=[],
+        heading, intro = "Provider limits running low", "At the recent pace, these limits are close. "
+        if balance := next((r for r in due if r.key == "brightdata:balance"), None):
+            left = max(round((balance.when - now) / timedelta(days=1)), 0)
+            subject = f"[Job Radar] BrightData balance: about {left} day{'s' if left != 1 else ''} left"
+            heading, intro = "Add funds to BrightData", ""
+        intro += "The Usage page and `uv run jobradar usage` show the details."
+        html = render("email/jobs.html", heading=heading, intro=intro, cards=[],
                       stats={"new_by_source": [], "unhealthy": [], "pending": 0, "warnings": [r.message for r in due]})
         text = "\n\n".join([intro, *(r.message for r in due)])
         status = send_email(subject, html, text, kind="limits")
@@ -469,7 +489,7 @@ def send_provider_alerts(force: bool = False) -> int:
     # forget announcements after two months, so the state stays small
     sent = {k: v for k, v in sent.items() if (parse_dt(v) or now) > now - timedelta(days=62)}
     with session_scope() as s:
-        set_state(s, "provider_alerts", {"checked_at": now.isoformat(), "sent": sent})
+        set_state(s, "provider_alerts", {"checked_at": now.isoformat(), "sent": sent, "brightdata": seen})
     return len(due) if status and status != "failed" else 0
 
 

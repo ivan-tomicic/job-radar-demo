@@ -4,7 +4,11 @@ budgets:
   firecrawl_monthly_credits: 900      # fallback cap, used only if the live credit reading below fails
   firecrawl_reserve_credits: 100      # stop Firecrawl at this many credits left on the account (0 = use the cap)
   soft_limit_ratio: 0.8
-  runout_alert_days: 5                # email when a provider limit is reached within this many days (0 = off)
+  balance_alert_days: 7               # email when the BrightData balance lasts only this many days (0 = off)
+  # Other apps on the same BrightData account, so that the balance's end is worked out from everything it pays for: a
+  # name and the app's SQLite database, whose `usage` table (ts in UTC, units) is only read.
+  # brightdata_shared_with: {My other app: ../other-app/data/app.db}
+  runout_alert_days: 5                # email when another provider limit is reached within this many days (0 = off)
 
 claude:
   triage_model: claude-haiku-5-5      # screens every new IT posting

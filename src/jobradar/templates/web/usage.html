@@ -11,7 +11,10 @@
 
 <h2 class="section-title" style="margin-top:0">{{ icon("globe") }}Scraping providers<span class="aside">BrightData zone: <b>{{ zone or '—' }}</b></span></h2>
 {% if accounts %}
-<div class="grid2">
+{# The cards share their rows (subgrid), so the bars line up: count the rows of the longest card. Rows with a bar go first. #}
+{% set ns = namespace(rows=2) %}
+{% for a in accounts if not a.error %}{% set ns.rows = [ns.rows, 3 + (1 if a.included else 0) + (1 if a.balance_usd is not none else 0) + a.warnings|length]|max %}{% endfor %}
+<div class="grid2 accounts" style="--rows:{{ ns.rows }}">
   {% for a in accounts %}
   <section class="card account">
     <div class="card-head" style="margin-bottom:0">{{ icon("wallet") }}<h2>{{ PROVIDER.get(a.provider, a.provider) }}</h2>
@@ -21,7 +24,7 @@
       <div class="callout bad">{{ icon("alert") }}<div>{{ a.error }}</div></div>
     {% else %}
       <div>
-        {% if a.balance_usd is not none %}<div class="big">${{ '%.2f'|format(a.balance_usd) }}</div><div class="small muted">balance{% if a.pending_usd %} · ${{ '%.2f'|format(a.pending_usd) }} pending{% endif %}</div>
+        {% if a.balance_usd is not none %}<div class="big">${{ '%.2f'|format(a.balance_usd) }}</div><div class="small muted">balance{% if a.pending_usd %}, after ${{ '%.2f'|format(a.pending_usd) }} for this month's paid requests{% endif %}{% if a.spendable_usd != a.balance_usd %}<br>${{ '%.2f'|format([a.spendable_usd, 0]|max) }} of it is left to spend: ${{ '%.2f'|format(a.balance_usd - a.spendable_usd) }} goes on the 1st for this month's free requests{% endif %}</div>
         {% elif a.left is not none %}<div class="big">{{ "{:,}".format(a.left|int) }}</div><div class="small muted">plan credits left</div>{% endif %}
       </div>
       {% if a.included %}
@@ -36,12 +39,18 @@
         {% if a.app_cap %}{{ meter(a.app_used, a.app_cap) }}{% endif %}
         <div class="small muted mt-8">{% if a.projected is not none %}~{{ "{:,}".format(a.projected|int) }} projected by the end of the month{% endif %}{% if a.cap_day %} · {{ 'reaches the reserve' if a.reserve else 'reaches its cap' }} around {{ a.cap_day }}{% endif %}</div>
       </div>
+      {% if a.balance_usd is not none %}
+      <div>
+        <div class="kv"><span>Lasts</span><b>{{ a.lasts }}</b></div>
+        <div class="small muted mt-8">At the last 7 days' pace: {{ a.pace_text }}</div>
+      </div>
+      {% endif %}
       {% for w in a.warnings %}<div class="callout warn">{{ icon("alert") }}<div>{{ w }}</div></div>{% endfor %}
     {% endif %}
   </section>
   {% endfor %}
 </div>
-<p class="small muted mt-12">Projected: the app's total by the end of the month at the last 3 days' pace, never above its cap. The expected bill subtracts BrightData's free 5,000.</p>
+<p class="small muted mt-12">Projected: the app's total by the end of the month at the last 3 days' pace, never above its cap. The expected bill is this month's, for every app on the BrightData account, without its 5,000 free requests.</p>
 {% endif %}
 
 <section class="card flush mt-16">
